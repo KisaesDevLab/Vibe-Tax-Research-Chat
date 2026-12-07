@@ -13,6 +13,7 @@ import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import pinoHttp from 'pino-http';
 import { logger } from './lib/logger.js';
+import { requestLogSerializers } from './lib/request-log.js';
 import { env } from './config/env.js';
 
 import { healthRouter } from './routes/health.js';
@@ -88,22 +89,10 @@ export function createApp(): Express {
   // UI mounted at /admin/queues) gets authenticated, since browsers
   // don't attach Authorization headers to plain link clicks.
   app.use(cookieParser());
-  // Signed deliverable links carry a bearer-capability token in the PATH
-  // (/api/dl/:token). The DB stores only sha256(token); the request log
-  // must not undo that, so the req serializer masks the token segment.
-  app.use(
-    pinoHttp({
-      logger,
-      serializers: {
-        req(req: { url?: string } & Record<string, unknown>) {
-          if (typeof req.url === 'string' && req.url.startsWith('/api/dl/')) {
-            req.url = '/api/dl/[REDACTED]';
-          }
-          return req;
-        },
-      },
-    }),
-  );
+  // The request log keeps no secrets: headers, cookies, query values, the SSO
+  // hand-off in Location, Referer and the signed-download token are scrubbed
+  // (lib/request-log.ts; request-log.test.ts captures real lines).
+  app.use(pinoHttp({ logger, serializers: requestLogSerializers }));
 
   // SSO (Vibe Auth): the engine's /auth/* routes — status, OIDC start /
   // callback / back-channel logout, Settings → Authentication API. After

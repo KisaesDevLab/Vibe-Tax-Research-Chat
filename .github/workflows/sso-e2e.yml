@@ -68,6 +68,8 @@ jobs:
           pnpm --filter @vibe/engine build
           pnpm --filter @vibe/strategies build
           pnpm --filter @vibe/db build
+      - name: Web image access log keeps no tokens (nginx in Docker)
+        run: pnpm test:nginx-logs
       - name: SSO end-to-end (fake IdP)
         run: pnpm test:sso-e2e
         env:
