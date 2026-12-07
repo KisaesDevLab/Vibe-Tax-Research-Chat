@@ -21,6 +21,27 @@
   authorities cross-referenced against `primary_source_consultations` for ✓/✗ chips.
 - 46 tests across 4 packages, all green; full typecheck clean; web bundle builds.
 
+## [0.11.5] - 2026-12-07
+
+### Changed
+
+- Single sign-on: `@kisaesdevlab/vibe-auth` upgraded to 1.0.30 (api and web). When the identity
+  provider does not answer, "Sign in with …" now returns to the login page with
+  `?vibe_auth_error=idp_unreachable` and the page says single sign-on is unavailable (it answered
+  503 before); the page never starts sign-in by itself, so it cannot loop. The callback's token
+  exchange, JWKS and userinfo calls wait `VIBE_OIDC_TIMEOUT_MS` (default 15 s) and retry once
+  when there was no answer; a slow or unreachable provider fails with `idp_timeout` /
+  `idp_unreachable` instead of `token_invalid` (PR #14).
+
+### Security
+
+- The api request log no longer records the SSO hand-off (`Location: /login#sso_code=…`, a
+  one-time code exchangeable for an access + refresh pair), query values such as the OIDC
+  callback's `code` / `state`, a reset token carried in `Referer`, or the `/api/dl/` token in
+  `params`. The web image's nginx access log no longer records query strings (reset tokens, the
+  callback's code) or the `/api/dl/` token. Both are covered by tests that capture real log
+  lines (PR #14).
+
 ## [0.11.4] - 2026-12-07
 
 ### Changed
