@@ -101,9 +101,11 @@ export async function countOtherActiveAdmins(excludeUserId: string): Promise<num
 }
 
 /** Role syncs this adapter refused, waiting for the engine's audit event.
- *  Package ≤1.0.x treats `setRole` as infallible and emits
- *  `vibe.auth.role.changed` right after it; the audit sink below stamps that
- *  event `refused` so the log never claims a demotion that did not happen. */
+ *  `setRole` returns false on a refusal and the package (≥1.0.6) audits
+ *  `vibe.auth.role.changed` with `refused: true, reason: 'adapter_refused'`;
+ *  the audit sink below swaps in this adapter's precise reason. (The package
+ *  asks `countOtherActiveAdmins` itself first and audits `last_admin`; the
+ *  adapter keeps its own guard as a second line.) */
 const REFUSAL_MATCH_MS = 30_000;
 const refusedRoleSyncs = new Map<string, { to: string; reason: string; at: number }>();
 
@@ -128,8 +130,8 @@ async function unusablePasswordHash(): Promise<string> {
   return bcrypt.hash(crypto.randomBytes(48).toString('base64url'), BCRYPT_COST);
 }
 
-/** `countOtherActiveAdmins` is what newer package versions ask before a role
- *  sync; on the pinned one only this adapter's own `setRole` guard uses it. */
+/** `countOtherActiveAdmins` is what the package asks before a role sync
+ *  (it audits and skips a last-admin demotion without calling `setRole`). */
 export type VibeTrcUserAdapter = UserAdapter & {
   countOtherActiveAdmins(excludeUserId: string): Promise<number>;
 };
@@ -177,8 +179,8 @@ export function createVibeUsers(): VibeTrcUserAdapter {
 
     countOtherActiveAdmins,
 
-    /** Role sync (I8). Two writes are refused — silently, because a throw here
-     *  would fail the person's sign-in — and audited instead:
+    /** Role sync (I8). Two writes are refused — by returning false, never a
+     *  throw (that would fail the person's sign-in) — and audited by the engine:
      *   - the break-glass row never changes role (an IdP account on its
      *     address must not be able to demote the emergency admin);
      *   - the last active admin is never demoted. Role sync runs on the first
@@ -195,13 +197,14 @@ export function createVibeUsers(): VibeTrcUserAdapter {
             : null;
         if (reason) {
           refusedRoleSyncs.set(userId, { to: role, reason, at: Date.now() });
-          return;
+          return false;
         }
       }
       await db()
         .update(users)
         .set({ role: role as User['role'], updated_at: new Date() })
         .where(eq(users.id, userId));
+      return true;
     },
 
     /** Break-glass provisioning (D12): an ACTIVE local admin with a real
@@ -264,12 +267,16 @@ function stringOrUndefined(v: unknown): string | undefined {
 export const vibeAuditSink: AuditSink = {
   async emit(event) {
     const { type, at, ...rest } = event;
-    if (type === 'vibe.auth.role.changed' && typeof rest.user_id === 'string' && !rest.refused) {
+    if (type === 'vibe.auth.role.changed' && typeof rest.user_id === 'string') {
       const refusal = refusedRoleSyncs.get(rest.user_id);
       if (refusal) {
         refusedRoleSyncs.delete(rest.user_id);
-        if (refusal.to === rest.to && Date.now() - refusal.at < REFUSAL_MATCH_MS) {
-          rest.refused = true;
+        if (
+          rest.refused &&
+          rest.reason === 'adapter_refused' &&
+          refusal.to === rest.to &&
+          Date.now() - refusal.at < REFUSAL_MATCH_MS
+        ) {
           rest.reason = refusal.reason;
         }
       }

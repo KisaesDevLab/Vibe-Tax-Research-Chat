@@ -26,10 +26,14 @@ ended by session. Local login is never removed; SSO is additive (mode `local` by
 | `oidc_only`       | **break-glass admin only** | shown      | The API refuses to boot until the break-glass account exists. Turn on `VIBE_OIDC_REQUIRE_MFA_AMR` (no local MFA). |
 
 Switch modes on Admin → Authentication or with `VIBE_AUTH_MODE`. Values saved on the page are
-stored in `auth_settings` and **override the environment on every later boot**; the client secret
-is wrapped with `MASTER_KEY` (`lib/crypto.ts`, purpose `vibe_auth.client_secret`). Turning on
-`oidc_only` needs an existing break-glass account **and** a successful "Test connection" within
-the last hour by the same admin.
+stored in `auth_settings`; the client secret is wrapped with `MASTER_KEY` (`lib/crypto.ts`, purpose
+`vibe_auth.client_secret`). **The environment wins when it is managed** (package ≥1.0.23/1.0.24):
+once `VIBE_OIDC_CLIENT_ID` is set, the issuer, internal base, client ID and secret come from the
+environment only (the page shows them read-only and a save drops stored copies); with
+`VIBE_AUTH_MODE` set as well — the Appliance writes both — the mode is the environment's too (change
+it with `sudo vibe identity mode vibe-tax-research <mode>`). Without a client ID in the environment,
+page values override it on every later boot, as before. Turning on `oidc_only` needs an existing
+break-glass account **and** a successful "Test connection" within the last hour by the same admin.
 
 ## Environment
 
@@ -54,13 +58,15 @@ user with the same **verified** email is linked instead, and the role is re-sync
 groups on every login. A soft-deleted user's email resolves to "inactive", never to a new account.
 
 **Role map.** The default map is written out in `VIBE_TRC_ROLES.defaultRoleMap`
-(`lib/vibeAuthUsers.ts`) and pinned by a unit test — never the package's guess, which falls back to
-the _least_ privileged role (`viewer`) for a group it cannot match. Only `users.role` is written;
+(`lib/vibeAuthUsers.ts`) and pinned by a unit test — never the package's default map (which, since
+1.0.6, leaves a group it cannot match unmapped). Only `users.role` is written;
 spend caps and `can_override_model` are per-user settings that role sync never touches.
 
 **Role sync never demotes the last active admin.** Sync also runs on the _first_ SSO sign-in of an
 existing local account, and the admin who ran `/setup` often maps to a lower group. If the write
-would leave no other active admin — **the break-glass row does not count as one** — it is skipped:
+would leave no other active admin — **the break-glass row does not count as one** — it is skipped
+(the package asks `countOtherActiveAdmins` first; the adapter's `setRole` refuses by returning
+`false` as a second line):
 the sign-in succeeds, the person keeps `admin`, and the `vibe.auth.role.changed` audit row carries
 `refused: true, reason: "last_admin"`. Promote a second admin (or map the person's group to `admin`)
 and the next sign-in applies the role. The break-glass row itself is never re-roled
@@ -107,7 +113,17 @@ matcher does.
 
 Only `GET /auth/oidc/start?test=1` — the settings page's test-connection popup, a plain navigation —
 may authenticate with the `vibe_at` cookie; every other `/auth/*` route is bearer-only (a Lax cookie
-honoured on the logout route would be a logout-CSRF). The browser-driven steps (`start`,
+honoured on the logout route would be a logout-CSRF).
+
+**Sign-in cookie (login CSRF, package 1.0.28).** `GET /auth/oidc/start` sets a per-sign-in cookie
+`vibe_auth_login_<hash>` (HttpOnly, SameSite=Lax, `Path=<public prefix>/auth/oidc/callback`, five
+minutes) and the callback refuses a browser that does not bring it ("This sign-in was not started in
+this browser", audited `vibe.auth.login.failure` / `browser_mismatch`); it is cleared on every
+callback answer. Its `Secure` flag follows `COOKIE_SECURE` exactly like `vibe_at` (`auto` = the
+request's scheme behind the trusted proxy), so LAN-mode `http://` and the emergency port keep
+working. Consequence: **start and finish sign-in on the same host** — a user who opens the app on
+an alias of the public URL (LAN IP vs host name) gets the refusal; use the URL in
+`VIBE_OIDC_PUBLIC_URL`. The browser-driven steps (`start`,
 `callback`, `settings/test` and `POST /api/auth/sso/exchange`) are rate-limited at 100 per
 15 minutes per address (not the 5-per-window password limiter); the back-channel endpoint is not,
 because the provider posts from one address for every user.

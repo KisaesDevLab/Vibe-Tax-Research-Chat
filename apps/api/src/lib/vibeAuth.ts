@@ -336,6 +336,11 @@ export async function initVibeAuth(opts: { publicUrl?: string } = {}): Promise<V
     defaultReturnTo: `${spaPrefix}/login`,
     publicUrl,
     trustProxy: true,
+    // Login CSRF (1.0.28): the per-sign-in cookie takes its Secure flag from
+    // the same COOKIE_SECURE switch as `vibe_at` (auto = the request's scheme
+    // behind the trusted proxy), so LAN-mode http and the :5191 emergency
+    // port keep working.
+    loginCookieSecure: (r) => accessCookieOptions(r.raw.req as Request).secure === true,
     syncRoles: true,
     authorizeAdmin,
     logger: {

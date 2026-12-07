@@ -30,8 +30,10 @@ const state: {
   deleted: Row[];
   deleteWheres: unknown[];
   updates: Array<{ table: unknown; set: Row; where: unknown }>;
+  /** What `update(...).where(...).returning()` yields. */
+  updated: Row[];
   pool: Array<{ text: string; params: unknown[] }>;
-} = { deleted: [], deleteWheres: [], updates: [], pool: [] };
+} = { deleted: [], deleteWheres: [], updates: [], updated: [], pool: [] };
 
 vi.mock('@vibe/db', () => ({
   getDb: () => ({
@@ -47,8 +49,13 @@ vi.mock('@vibe/db', () => ({
     }),
     update: (table: unknown) => ({
       set: (set: Row) => ({
-        where: async (where: unknown) => {
+        where: (where: unknown) => {
           state.updates.push({ table, set, where });
+          const p = Promise.resolve(undefined) as Promise<undefined> & {
+            returning: () => Promise<Row[]>;
+          };
+          p.returning = async () => state.updated;
+          return p;
         },
       }),
     }),
@@ -101,6 +108,7 @@ beforeEach(() => {
   state.deleted = [];
   state.deleteWheres = [];
   state.updates = [];
+  state.updated = [];
   state.pool = [];
   delete process.env.VIBE_AUTH_MODE;
   delete process.env.VIBE_OIDC_PUBLIC_URL;
