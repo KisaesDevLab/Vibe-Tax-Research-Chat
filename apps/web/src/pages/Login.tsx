@@ -10,9 +10,18 @@
 // access + refresh pair a password login returns. The code is read once
 // and scrubbed from the URL before anything else renders, so it survives
 // in neither history nor a copied link.
+//
+// When the identity provider does not answer, /auth/oidc/start sends the
+// browser back here with `?vibe_auth_error=idp_unreachable` (vibe-auth 1.0.30).
+// The page shows it with its other errors and never starts sign-in by itself,
+// so the flag cannot loop.
 import { useState, useEffect, type FormEvent } from 'react';
 import { Navigate, useLocation, Link, useSearchParams } from 'react-router-dom';
-import { LoginPanel } from '@kisaesdevlab/vibe-auth/react';
+import {
+  LOGIN_ERROR_IDP_UNREACHABLE,
+  LoginPanel,
+  loginErrorFromSearch,
+} from '@kisaesdevlab/vibe-auth/react';
 import { useAuth, type LoginResponse } from '../components/AuthProvider';
 import { api, apiUrl, SPA_BASE_PATH } from '../lib/api';
 
@@ -43,6 +52,16 @@ function exchangeOnce(code: string): Promise<LoginResponse> {
   return p;
 }
 
+/** The message for the `?vibe_auth_error=` flag the SSO start route adds, or null. */
+export function ssoStartErrorMessage(search: string): string | null {
+  const code = loginErrorFromSearch(search);
+  if (!code) return null;
+  return code === LOGIN_ERROR_IDP_UNREACHABLE
+    ? 'Single sign-on is unavailable right now: the identity provider could not be reached. ' +
+        'Try again in a minute.'
+    : 'Single sign-on could not start. Please try again.';
+}
+
 export function LoginPage({ breakglass = false }: { breakglass?: boolean } = {}) {
   const { user, login, completeLogin } = useAuth();
   const location = useLocation();
@@ -50,7 +69,10 @@ export function LoginPage({ breakglass = false }: { breakglass?: boolean } = {})
   const resetOk = searchParams.get('reset') === 'ok';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  // Seeded from ?vibe_auth_error= (read once); a later error replaces it.
+  const [error, setError] = useState<string | null>(() =>
+    ssoStartErrorMessage(window.location.search),
+  );
   const [busy, setBusy] = useState(false);
   // A code on the fragment means we are the landing page of an SSO login.
   // Read it once and scrub the URL; the effect below turns it into a session.
@@ -150,6 +172,8 @@ export function LoginPage({ breakglass = false }: { breakglass?: boolean } = {})
             basePath={SPA_BASE_PATH}
             returnTo={apiUrl('login')}
             breakglass={breakglass}
+            // The page shows ?vibe_auth_error= above, with its other errors.
+            loginError={null}
             classNames={{
               root: 'space-y-4',
               button:

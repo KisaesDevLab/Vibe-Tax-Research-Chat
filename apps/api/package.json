@@ -19,7 +19,7 @@
     "@bull-board/api": "^6.5.0",
     "@bull-board/express": "^6.5.0",
     "@kisaes/vibe-ai-client": "github:KisaesDevLab/Vibe-AI-Router#sdk-v0.2.0&path:packages/sdk",
-    "@kisaesdevlab/vibe-auth": "^1.0.28",
+    "@kisaesdevlab/vibe-auth": "^1.0.30",
     "@types/adm-zip": "^0.5.8",
     "@types/cookie-parser": "^1.4.10",
     "@types/pdfkit": "^0.17.6",
