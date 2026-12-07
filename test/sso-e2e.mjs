@@ -13,7 +13,8 @@
 // break-glass CLI + local login + audit, boot refusal without break-glass.
 // vibe-auth 1.0.28: every redirect chain runs in one cookie jar (the per-sign-in
 // login-CSRF cookie set by /auth/oidc/start must reach the callback); a
-// callback from another browser is refused.
+// callback from another browser is refused; Test connection as an SSO admin
+// keeps the session across the IdP's session swap (rebindIdentity).
 //
 //   pnpm test:sso-e2e
 //
@@ -791,6 +792,67 @@ async function main() {
     const viewerCookie = new Browser();
     viewerCookie.cookies.set('vibe_at', patTokens.access_token);
     assert.equal((await api(t.json.url, { browser: viewerCookie })).status, 403);
+  });
+
+  await step('test connection as an SSO admin (rebindIdentity): the IdP logout of the old session is held, the session moves to the new IdP sid and survives', async () => {
+    await sleep(1100); // iat has whole-second resolution (earlier user-level revocations of Kurt)
+    idp.user = KURT;
+    idp.nextSid = 'idp-sid-T1';
+    const k = await ssoLogin();
+    assert.equal((await sql('SELECT oidc_sid FROM auth_sessions_oidc WHERE sid = $1', [claimsOf(k.access_token).sid]))[0].oidc_sid, 'idp-sid-T1');
+    idp.nextSid = 'idp-sid-T2'; // authentik replaces its session on prompt=login
+    const t = await api('/auth/settings/test', { method: 'POST', bearer: k.access_token, json: {}, browser: k.browser });
+    assert.equal(t.status, 200, t.text);
+    const popup = await api(t.json.url, { browser: k.browser });
+    assert.equal(popup.status, 302, popup.text);
+    assert.equal(loginCookieLines(popup).length, 1, 'the test popup gets a sign-in cookie too');
+    // authentik POSTs back-channel logout for the replaced session BEFORE the callback.
+    const held = await api('/auth/oidc/backchannel', { method: 'POST', form: { logout_token: await idp.logoutToken({ sub: KURT.sub, sid: 'idp-sid-T1' }) } });
+    assert.equal(held.status, 200, held.text);
+    assert.equal((await me(k)).status, 200, 'the logout is held while the test runs');
+    assert.ok(hasAudit(await auditActions(), 'vibe.auth.logout.held'));
+    const idpHop = await fetch(popup.location, { redirect: 'manual' });
+    const cb = new URL(idpHop.headers.get('location'));
+    const result = await api(cb.pathname + cb.search, { browser: k.browser });
+    assert.equal(result.status, 200, result.text);
+    assert.match(result.text, /Signed in as kurt@kisaes\.com/);
+    assert.equal((await me(k)).status, 200, 'the admin is still signed in after the test');
+    assert.equal((await sql('SELECT oidc_sid FROM auth_sessions_oidc WHERE sid = $1', [claimsOf(k.access_token).sid]))[0].oidc_sid, 'idp-sid-T2');
+    assert.ok(hasAudit(await auditActions(), 'vibe.auth.session.rebound'), 'no session.rebound audit row');
+    // A late logout for the old IdP session ends nothing that moved on ...
+    const late = await api('/auth/oidc/backchannel', { method: 'POST', form: { logout_token: await idp.logoutToken({ sub: KURT.sub, sid: 'idp-sid-T1' }) } });
+    assert.equal(late.status, 200, late.text);
+    assert.equal((await me(k)).status, 200, 'a logout for the superseded IdP session must not end the moved session');
+    // ... and ending the NEW IdP session still ends the product session.
+    idp.nextSid = null;
+    const end = await api('/auth/oidc/backchannel', { method: 'POST', form: { logout_token: await idp.logoutToken({ sid: 'idp-sid-T2' }) } });
+    assert.equal(end.status, 200, end.text);
+    assert.equal((await me(k)).status, 401);
+  });
+
+  await step('test connection as ANOTHER IdP account: the held logout of the admin session is carried out', async () => {
+    await sleep(1100);
+    idp.user = KURT;
+    idp.nextSid = 'idp-sid-U1';
+    const k = await ssoLogin();
+    const t = await api('/auth/settings/test', { method: 'POST', bearer: k.access_token, json: {}, browser: k.browser });
+    assert.equal(t.status, 200, t.text);
+    const popup = await api(t.json.url, { browser: k.browser });
+    assert.equal(popup.status, 302, popup.text);
+    const held = await api('/auth/oidc/backchannel', { method: 'POST', form: { logout_token: await idp.logoutToken({ sub: KURT.sub, sid: 'idp-sid-U1' }) } });
+    assert.equal(held.status, 200, held.text);
+    assert.equal((await me(k)).status, 200, 'held while the test runs');
+    idp.user = PAT_IDP; // the admin signs in to the test as somebody else
+    idp.nextSid = 'idp-sid-U2';
+    const idpHop = await fetch(popup.location, { redirect: 'manual' });
+    const cb = new URL(idpHop.headers.get('location'));
+    const result = await api(cb.pathname + cb.search, { browser: k.browser });
+    assert.equal(result.status, 200, result.text);
+    idp.user = KURT;
+    idp.nextSid = null;
+    const m = await me(k);
+    assert.equal(m.status, 401, `a test as another account must carry out the held logout: ${m.text}`);
+    assert.equal((await sql('SELECT oidc_sid FROM auth_sessions_oidc WHERE sid = $1', [claimsOf(k.access_token).sid])).length, 0);
   });
 
   await step('7. the break-glass CLI (the image command) provisions an admin who can sign in locally; both are audited', async () => {

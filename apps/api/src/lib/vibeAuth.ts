@@ -95,15 +95,19 @@ export function isTestStartNavigation(req: Pick<Request, 'method' | 'path' | 'qu
   return req.method === 'GET' && req.path === `${AUTH_PREFIX}/oidc/start` && req.query.test === '1';
 }
 
+/** The `vibe_at` cookie's session, whatever the route. Only for engine
+ *  callbacks that are bound to this browser by other means (rebindIdentity). */
+function cookieSession(req: Request): VerifiedAccess | null {
+  const cookie = (req as Request & { cookies?: Record<string, string> }).cookies?.[
+    ACCESS_COOKIE_NAME
+  ];
+  return cookie ? verifySession(cookie) : null;
+}
+
 export function sessionFor(req: Request): VerifiedAccess | null {
   const bearer = bearerFrom(req);
   if (bearer) return verifySession(bearer);
-  if (isTestStartNavigation(req)) {
-    const cookie = (req as Request & { cookies?: Record<string, string> }).cookies?.[
-      ACCESS_COOKIE_NAME
-    ];
-    if (cookie) return verifySession(cookie);
-  }
+  if (isTestStartNavigation(req)) return cookieSession(req);
   return null;
 }
 
@@ -217,6 +221,42 @@ const sessions: SessionAdapter = {
       sid: row.oidc_sid ?? undefined,
       idToken: row.id_token ?? undefined,
     };
+  },
+
+  /**
+   * Keep the admin's SSO session across Settings' Test connection (package
+   * 1.0.21, D34). authentik answers the test's `prompt=login` by replacing its
+   * own session and POSTing back-channel logout for the old IdP `sid`; the
+   * engine holds that logout while the test runs, and on a successful test as
+   * the SAME IdP account calls this to move our session onto the new IdP sid
+   * and ID token. Without it the held logout is carried out and the admin is
+   * signed out by their own connection test.
+   *
+   * The test's callback is a popup navigation, so it carries cookies only: the
+   * session is the `vibe_at` cookie (re-set from the bearer by POST
+   * /auth/settings/test). Reading the cookie here is safe — the engine only
+   * calls this after a callback that the sign-in cookie (1.0.28) binds to this
+   * browser, for the issuer + subject its hold recorded — and the row must
+   * still belong to that identity. Anything else throws, which makes the
+   * engine carry the held logout out (fail closed). Step-up (`reauth=1`) is
+   * not used by this product (no `markStepUp`).
+   */
+  async rebindIdentity(req: Request, _res: Response, identity: SessionIdentity) {
+    const s = cookieSession(req);
+    if (!s?.sid || (await isTokenRevoked(s))) throw new Error('no current SSO session to rebind');
+    const moved = await getDb()
+      .update(auth_sessions_oidc)
+      .set({ oidc_sid: identity.sid ?? null, id_token: identity.idToken ?? null })
+      .where(
+        and(
+          eq(auth_sessions_oidc.sid, s.sid),
+          eq(auth_sessions_oidc.user_id, s.sub),
+          eq(auth_sessions_oidc.issuer, identity.issuer),
+          eq(auth_sessions_oidc.subject, identity.subject),
+        ),
+      )
+      .returning({ sid: auth_sessions_oidc.sid });
+    if (!moved.length) throw new Error('the current session does not belong to this identity');
   },
 
   /**

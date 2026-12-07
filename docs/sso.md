@@ -113,7 +113,14 @@ matcher does.
 
 Only `GET /auth/oidc/start?test=1` — the settings page's test-connection popup, a plain navigation —
 may authenticate with the `vibe_at` cookie; every other `/auth/*` route is bearer-only (a Lax cookie
-honoured on the logout route would be a logout-CSRF).
+honoured on the logout route would be a logout-CSRF). The one exception is internal to the package:
+after a successful Test connection **as the same IdP account**, the callback (also a popup
+navigation) moves the admin's session onto the IdP's new session through `rebindIdentity`, reading
+the `vibe_at` cookie. authentik answers the test's `prompt=login` by replacing its own session and
+sending back-channel logout for the old one; the package holds that logout while the test runs
+(package 1.0.21, D34) so the admin is not signed out by their own test. A test as another account,
+or one that fails or is abandoned, carries the held logout out. This product has no step-up
+(`reauth=1`), so `markStepUp` is not implemented.
 
 **Sign-in cookie (login CSRF, package 1.0.28).** `GET /auth/oidc/start` sets a per-sign-in cookie
 `vibe_auth_login_<hash>` (HttpOnly, SameSite=Lax, `Path=<public prefix>/auth/oidc/callback`, five
