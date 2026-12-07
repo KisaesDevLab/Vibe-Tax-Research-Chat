@@ -211,7 +211,9 @@ describe('provisioning', () => {
 
 describe('role sync guards (I8)', () => {
   const admin = { ...baseRow, role: 'admin' };
-  const roleChanged = (to: string) =>
+  /** The event the package (identity.ts syncRole) emits: a refusal (setRole
+   *  returned false) carries `refused: true, reason: 'adapter_refused'`. */
+  const roleChanged = (to: string, refused = false) =>
     vibeAuditSink.emit({
       type: 'vibe.auth.role.changed',
       at: 'now',
@@ -219,32 +221,36 @@ describe('role sync guards (I8)', () => {
       from: 'admin',
       to,
       source: 'groups',
+      ...(refused ? { refused: true, reason: 'adapter_refused' } : {}),
     });
 
-  it('never demotes the last active admin: no write, no throw, the engine event is stamped refused', async () => {
+  it('never demotes the last active admin: no write, no throw, returns false; the engine event gets the precise reason', async () => {
     state.rows = [admin];
     state.otherAdmins = 0;
-    await expect(createVibeUsers().setRole(baseRow.id, 'user')).resolves.toBeUndefined();
+    await expect(createVibeUsers().setRole(baseRow.id, 'user')).resolves.toBe(false);
     expect(state.updates).toHaveLength(0);
     // The count ignores the break-glass row — it is not "another admin".
     expect(paramsOf(state.wheres[1])).toContain('vibe-breakglass@vibe-tax.local');
     expect(paramsOf(state.wheres[1])).toContain(baseRow.id);
 
-    await roleChanged('user');
+    await roleChanged('user', true);
     expect(vi.mocked(audit).mock.calls[0]![0]).toMatchObject({
       action: 'vibe.auth.role.changed',
       target_id: baseRow.id,
       metadata: { from: 'admin', to: 'user', refused: true, reason: 'last_admin' },
     });
-    // One refusal stamps one event; a later genuine change is recorded as is.
-    await roleChanged('user');
-    expect(vi.mocked(audit).mock.calls[1]![0].metadata).not.toHaveProperty('refused');
+    // One refusal refines one event; a later refusal without a match keeps the package's reason.
+    await roleChanged('user', true);
+    expect(vi.mocked(audit).mock.calls[1]![0].metadata).toMatchObject({
+      refused: true,
+      reason: 'adapter_refused',
+    });
   });
 
   it('demotes an admin when another active admin remains', async () => {
     state.rows = [admin];
     state.otherAdmins = 1;
-    await createVibeUsers().setRole(baseRow.id, 'user');
+    await expect(createVibeUsers().setRole(baseRow.id, 'user')).resolves.toBe(true);
     expect(state.updates[0]).toMatchObject({ role: 'user' });
     await roleChanged('user');
     expect(vi.mocked(audit).mock.calls[0]![0].metadata).not.toHaveProperty('refused');
@@ -260,16 +266,16 @@ describe('role sync guards (I8)', () => {
   it('the break-glass row never changes role, however many admins exist', async () => {
     state.rows = [{ ...admin, email: 'vibe-breakglass@vibe-tax.local' }];
     state.otherAdmins = 3;
-    await createVibeUsers().setRole(baseRow.id, 'viewer');
+    await expect(createVibeUsers().setRole(baseRow.id, 'viewer')).resolves.toBe(false);
     expect(state.updates).toHaveLength(0);
-    await roleChanged('viewer');
+    await roleChanged('viewer', true);
     expect(vi.mocked(audit).mock.calls[0]![0].metadata).toMatchObject({
       refused: true,
       reason: 'breakglass',
     });
   });
 
-  it('exposes countOtherActiveAdmins for package versions that ask before syncing', async () => {
+  it('exposes countOtherActiveAdmins, which the package asks before a demotion', async () => {
     state.otherAdmins = 2;
     expect(await createVibeUsers().countOtherActiveAdmins(baseRow.id)).toBe(2);
   });

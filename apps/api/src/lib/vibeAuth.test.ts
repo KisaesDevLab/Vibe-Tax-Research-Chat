@@ -30,8 +30,10 @@ const state: {
   deleted: Row[];
   deleteWheres: unknown[];
   updates: Array<{ table: unknown; set: Row; where: unknown }>;
+  /** What `update(...).where(...).returning()` yields. */
+  updated: Row[];
   pool: Array<{ text: string; params: unknown[] }>;
-} = { deleted: [], deleteWheres: [], updates: [], pool: [] };
+} = { deleted: [], deleteWheres: [], updates: [], updated: [], pool: [] };
 
 vi.mock('@vibe/db', () => ({
   getDb: () => ({
@@ -47,8 +49,13 @@ vi.mock('@vibe/db', () => ({
     }),
     update: (table: unknown) => ({
       set: (set: Row) => ({
-        where: async (where: unknown) => {
+        where: (where: unknown) => {
           state.updates.push({ table, set, where });
+          const p = Promise.resolve(undefined) as Promise<undefined> & {
+            returning: () => Promise<Row[]>;
+          };
+          p.returning = async () => state.updated;
+          return p;
         },
       }),
     }),
@@ -101,6 +108,7 @@ beforeEach(() => {
   state.deleted = [];
   state.deleteWheres = [];
   state.updates = [];
+  state.updated = [];
   state.pool = [];
   delete process.env.VIBE_AUTH_MODE;
   delete process.env.VIBE_OIDC_PUBLIC_URL;
@@ -256,5 +264,45 @@ describe('destroy (RP-initiated logout) and the identity row', () => {
     expect(revokedKeys()).toEqual(['s:int-9']);
     expect(clearCookie).toHaveBeenCalledWith('vibe_at', expect.objectContaining({ maxAge: 0 }));
     void auth_sessions_oidc;
+  });
+});
+
+describe('rebindIdentity (Test connection keeps the admin session, package 1.0.21)', () => {
+  const identity = {
+    issuer: 'https://idp/',
+    subject: 'u-100',
+    sid: 'idp-sid-new',
+    idToken: 'id.tok.en',
+  };
+  const callback = (cookie?: string) =>
+    req({ method: 'GET', path: '/auth/oidc/callback', query: { code: 'c', state: 's' }, cookie });
+
+  it('moves the cookie session onto the new IdP sid + ID token, scoped to that user and identity', async () => {
+    const auth = await initVibeAuth({ publicUrl: 'http://localhost:5173' });
+    const token = signAccess({ sub: USER, role: 'admin', email: 'k@firm.test', sid: 'int-7' });
+    state.updated = [{ sid: 'int-7' }];
+    await auth.session.rebindIdentity!(callback(token), {} as never, identity);
+    const [u] = state.updates.filter((x) => x.table === auth_sessions_oidc);
+    expect(u!.set).toEqual({ oidc_sid: 'idp-sid-new', id_token: 'id.tok.en' });
+    expect(paramsOf(u!.where)).toEqual(['int-7', USER, 'https://idp/', 'u-100']);
+  });
+
+  it('fails closed (so the engine carries the held logout out) without a session cookie, with a sid-less one, or when no row matches', async () => {
+    const auth = await initVibeAuth({ publicUrl: 'http://localhost:5173' });
+    await expect(auth.session.rebindIdentity!(callback(), {} as never, identity)).rejects.toThrow();
+    const local = signAccess({ sub: USER, role: 'admin', email: 'k@firm.test' });
+    await expect(
+      auth.session.rebindIdentity!(callback(local), {} as never, identity),
+    ).rejects.toThrow();
+    const sso = signAccess({ sub: USER, role: 'admin', email: 'k@firm.test', sid: 'int-7' });
+    state.updated = [];
+    await expect(
+      auth.session.rebindIdentity!(callback(sso), {} as never, identity),
+    ).rejects.toThrow(/does not belong/);
+  });
+
+  it('the callback cookie still authenticates nothing else: sessionFor ignores it', () => {
+    const sso = signAccess({ sub: USER, role: 'admin', email: 'k@firm.test', sid: 'int-7' });
+    expect(sessionFor(callback(sso))).toBeNull();
   });
 });

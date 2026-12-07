@@ -11,6 +11,10 @@
 // token at once, back-channel logout (user-level and sid-only), a fresh login
 // afterwards, RP-initiated logout, the test-connection popup's cookie path,
 // break-glass CLI + local login + audit, boot refusal without break-glass.
+// vibe-auth 1.0.28: every redirect chain runs in one cookie jar (the per-sign-in
+// login-CSRF cookie set by /auth/oidc/start must reach the callback); a
+// callback from another browser is refused; Test connection as an SSO admin
+// keeps the session across the IdP's session swap (rebindIdentity).
 //
 //   pnpm test:sso-e2e
 //
@@ -24,10 +28,9 @@
 //   E2E_VERBOSE=1      stream the api's output instead of buffering it
 //
 // Design notes:
-//   - Mode changes are RESTARTS. A successful PUT /auth/settings {mode} is
-//     persisted and overrides VIBE_AUTH_MODE for every later boot, which would
-//     silently break the boot-refusal scenario. The only PUTs here are refused
-//     before anything is stored.
+//   - Mode changes are RESTARTS. The env sets VIBE_OIDC_CLIENT_ID and
+//     VIBE_AUTH_MODE, so (vibe-auth ≥1.0.24, D36) the page cannot change the
+//     mode at all; the only PUTs here are refused before anything is stored.
 //   - The port is chosen by this script, not the child: VIBE_OIDC_PUBLIC_URL
 //     (and so the redirect URI registered with the IdP) is baked in at boot.
 //   - The env is a whitelist, but the api's config loads the workspace .env as
@@ -350,32 +353,49 @@ async function api(p, { method = 'GET', bearer, browser, json, form, headers = {
 const claimsOf = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'));
 const me = (tokens) => api('/api/auth/me', { bearer: tokens.access_token });
 
-/** Follow /auth/oidc/start → IdP (auto-consent) → callback; returns the final hop (+ the hand-off code when it landed). */
-async function ssoRedirect({ returnTo } = {}) {
+/** One browser hop: product cookies go only to the product origin (the jar
+ *  ignores Path; the sign-in cookie's attributes are asserted separately). */
+async function hop(url, browser) {
+  const toProduct = new URL(url).origin === server.base;
+  const headers = toProduct && browser?.cookies.size ? { cookie: browser.header() } : {};
+  const res = await fetch(url, { redirect: 'manual', headers });
+  if (toProduct) browser?.absorb(res);
+  return res;
+}
+
+/** Follow /auth/oidc/start → IdP (auto-consent) → callback IN ONE BROWSER (a
+ *  cookie jar: the 1.0.28 sign-in cookie set by start must come back to the
+ *  callback); returns the final hop (+ the hand-off code when it landed). */
+async function ssoRedirect({ returnTo, browser = new Browser() } = {}) {
   let url = server.base + '/auth/oidc/start' + (returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : '');
-  for (let hop = 0; hop < 8; hop++) {
-    const res = await fetch(url, { redirect: 'manual' });
+  for (let n = 0; n < 8; n++) {
+    const res = await hop(url, browser);
     const location = res.headers.get('location') ?? '';
     if (res.status >= 300 && res.status < 400 && location) {
       if (url.includes('/auth/oidc/callback')) {
         const hash = location.split('#')[1] ?? '';
-        return { status: res.status, location, code: new URLSearchParams(hash).get('sso_code'), text: '', contentType: '' };
+        return { status: res.status, location, code: new URLSearchParams(hash).get('sso_code'), text: '', contentType: '', browser };
       }
       url = new URL(location, url).toString();
       continue;
     }
     const text = await res.text();
-    return { status: res.status, location, code: null, text, contentType: res.headers.get('content-type') ?? '' };
+    return { status: res.status, location, code: null, text, contentType: res.headers.get('content-type') ?? '', browser };
   }
   throw new Error('login redirect chain did not terminate');
 }
 
-/** The full SPA flow: redirect chain, then the one-time code exchanged for tokens. */
+/** The sign-in cookie lines a response set (raw, attributes included). */
+const loginCookieLines = (res) =>
+  (typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : []).filter((l) => l.startsWith('vibe_auth_login_'));
+const loginCookieNames = (browser) => [...browser.cookies.keys()].filter((k) => k.startsWith('vibe_auth_login_'));
+
+/** The full SPA flow: redirect chain, then the one-time code exchanged for tokens (same browser). */
 async function ssoLogin(opts = {}) {
   const r = await ssoRedirect(opts);
   assert.equal(r.status, 302, r.text);
   assert.ok(r.code, `no sso_code on ${r.location}`);
-  const browser = new Browser();
+  const browser = r.browser;
   const ex = await api('/api/auth/sso/exchange', { method: 'POST', json: { code: r.code }, browser });
   assert.equal(ex.status, 200, ex.text);
   return { ...ex.json, browser, code: r.code, location: r.location };
@@ -460,7 +480,7 @@ async function main() {
     patTokens = pl.tokens;
   });
 
-  await step('5. /auth/settings: 403 anonymous / viewer / cookie-only, 200 for an admin bearer; oidc_only refused without break-glass + test', async () => {
+  await step('5. /auth/settings: 403 anonymous / viewer / cookie-only, 200 for an admin bearer; the env-managed mode (D36) cannot be changed from the page', async () => {
     assert.equal((await api('/auth/settings')).status, 403);
     assert.equal((await api('/auth/settings', { bearer: patTokens.access_token })).status, 403);
     const cookieOnly = new Browser();
@@ -472,12 +492,15 @@ async function main() {
     assert.equal(r.json.breakglass?.exists, false);
     assert.equal(r.json.effective?.redirectUri, `${server.base}/auth/oidc/callback`);
     assert.deepEqual(r.json.roles, ['admin', 'user', 'viewer']);
+    // vibe-auth ≥1.0.23/1.0.24 (D35/D36): VIBE_OIDC_CLIENT_ID + VIBE_AUTH_MODE in env (as the
+    // Appliance writes them) make the connection values and the mode read-only on the page.
+    assert.equal(r.json.managed, true, 'D35: env owns the connection values');
+    assert.equal(r.json.modeManaged, true, 'D36: env owns the mode');
     const put = await api('/auth/settings', { method: 'PUT', bearer: adminTokens.access_token, json: { mode: 'oidc_only' } });
     assert.equal(put.status, 400, put.text);
     assert.equal(put.json.error, 'validation_failed');
     const errs = put.json.errors.join(' ');
-    assert.match(errs, /break-glass/);
-    assert.match(errs, /Test connection/);
+    assert.match(errs, /the appliance sets the sign-in mode: run sudo vibe identity mode <product> oidc_only/);
     assert.equal((await api('/auth/settings', { method: 'PUT', bearer: patTokens.access_token, json: { mode: 'oidc_only' } })).status, 403);
     assert.equal((await sql('SELECT count(*)::int AS n FROM auth_settings'))[0].n, 0, 'a refused PUT must persist nothing');
     assert.ok(!hasAudit(await auditActions(), 'vibe.auth.mode.changed'));
@@ -553,6 +576,66 @@ async function main() {
     const back = await ssoRedirect({ returnTo: '/research' });
     assert.match(back.location, /^\/research#sso_code=/);
     assert.equal((await api('/auth/oidc/callback?code=x&state=nope')).status, 400, 'unknown state must be refused');
+  });
+
+  await step('login CSRF (vibe-auth 1.0.28): start sets a per-sign-in cookie on the callback path; a callback without it is refused and writes nothing; the callback clears it; parallel tabs each complete', async () => {
+    idp.user = KURT;
+    const victim = new Browser();
+    const start = await api('/auth/oidc/start', { browser: victim });
+    assert.equal(start.status, 302, start.text);
+    const lines = loginCookieLines(start);
+    assert.equal(lines.length, 1, `one sign-in cookie expected: ${lines.join(' | ')}`);
+    const attrs = lines[0].split(';').map((a) => a.trim().toLowerCase());
+    assert.match(lines[0], /^vibe_auth_login_[A-Za-z0-9_-]+=[A-Za-z0-9_-]{20,};/);
+    assert.ok(attrs.includes('path=/auth/oidc/callback'), lines[0]);
+    assert.ok(attrs.includes('httponly'), lines[0]);
+    assert.ok(attrs.includes('samesite=lax'), lines[0]);
+    assert.ok(!attrs.includes('secure'), `COOKIE_SECURE=false: the sign-in cookie must not be Secure either: ${lines[0]}`);
+    assert.ok(attrs.some((a) => /^max-age=[1-9]\d*$/.test(a)), lines[0]);
+    // The IdP sends the browser back to the callback; a DIFFERENT browser (the
+    // login-CSRF victim of an attacker who stopped before the callback) opens it.
+    const idpHop = await fetch(start.location, { redirect: 'manual' });
+    assert.equal(idpHop.status, 302);
+    const callbackPath = new URL(idpHop.headers.get('location')).pathname + new URL(idpHop.headers.get('location')).search;
+    const sessionsBefore = (await sql('SELECT count(*)::int AS n FROM auth_sessions_oidc'))[0].n;
+    const stranger = new Browser();
+    const refused = await api(callbackPath, { browser: stranger });
+    assert.equal(refused.status, 401, refused.text);
+    assert.match(refused.contentType, /text\/html/);
+    assert.match(refused.text, /not started in this browser/);
+    assert.equal(refused.headers.get('location'), null, 'no hand-off on a refused callback');
+    assert.equal((await sql('SELECT count(*)::int AS n FROM auth_sessions_oidc'))[0].n, sessionsBefore, 'a refused callback must not park a session');
+    assert.ok(hasAudit(await auditActions(), 'vibe.auth.login.failure', (a) => a.detail.reason === 'browser_mismatch'), 'no browser_mismatch audit row');
+    // The state was spent by that attempt: the victim's own browser cannot replay it either.
+    assert.equal((await api(callbackPath, { browser: victim })).status, 400);
+    // Another browser's (valid) sign-in cookie does not open this sign-in.
+    const other = new Browser();
+    assert.equal((await api('/auth/oidc/start', { browser: other })).status, 302);
+    const mine = new Browser();
+    const mineStart = await api('/auth/oidc/start', { browser: mine });
+    const mineHop = await fetch(mineStart.location, { redirect: 'manual' });
+    const mineCb = new URL(mineHop.headers.get('location'));
+    assert.equal((await api(mineCb.pathname + mineCb.search, { browser: other })).status, 401, "another sign-in's cookie must not match");
+
+    // The real browser: the cookie rides to the callback, which clears it.
+    const ok = await ssoRedirect();
+    assert.equal(ok.status, 302, ok.text);
+    assert.match(ok.location, /^\/login#sso_code=/);
+    assert.deepEqual(loginCookieNames(ok.browser), [], 'the callback must clear the sign-in cookie');
+
+    // Two tabs in one browser: two cookies, either order completes.
+    const tabs = new Browser();
+    const t1 = await api('/auth/oidc/start', { browser: tabs });
+    const t2 = await api('/auth/oidc/start', { browser: tabs });
+    assert.equal(loginCookieNames(tabs).length, 2, 'one cookie per sign-in');
+    for (const t of [t2, t1]) {
+      const h = await fetch(t.location, { redirect: 'manual' });
+      const cb = new URL(h.headers.get('location'));
+      const done = await api(cb.pathname + cb.search, { browser: tabs });
+      assert.equal(done.status, 302, done.text);
+      assert.match(done.location, /^\/login#sso_code=/);
+    }
+    assert.deepEqual(loginCookieNames(tabs), []);
   });
 
   await step('4. an existing local user is linked by verified email and the role is synced from the group', async () => {
@@ -709,6 +792,67 @@ async function main() {
     const viewerCookie = new Browser();
     viewerCookie.cookies.set('vibe_at', patTokens.access_token);
     assert.equal((await api(t.json.url, { browser: viewerCookie })).status, 403);
+  });
+
+  await step('test connection as an SSO admin (rebindIdentity): the IdP logout of the old session is held, the session moves to the new IdP sid and survives', async () => {
+    await sleep(1100); // iat has whole-second resolution (earlier user-level revocations of Kurt)
+    idp.user = KURT;
+    idp.nextSid = 'idp-sid-T1';
+    const k = await ssoLogin();
+    assert.equal((await sql('SELECT oidc_sid FROM auth_sessions_oidc WHERE sid = $1', [claimsOf(k.access_token).sid]))[0].oidc_sid, 'idp-sid-T1');
+    idp.nextSid = 'idp-sid-T2'; // authentik replaces its session on prompt=login
+    const t = await api('/auth/settings/test', { method: 'POST', bearer: k.access_token, json: {}, browser: k.browser });
+    assert.equal(t.status, 200, t.text);
+    const popup = await api(t.json.url, { browser: k.browser });
+    assert.equal(popup.status, 302, popup.text);
+    assert.equal(loginCookieLines(popup).length, 1, 'the test popup gets a sign-in cookie too');
+    // authentik POSTs back-channel logout for the replaced session BEFORE the callback.
+    const held = await api('/auth/oidc/backchannel', { method: 'POST', form: { logout_token: await idp.logoutToken({ sub: KURT.sub, sid: 'idp-sid-T1' }) } });
+    assert.equal(held.status, 200, held.text);
+    assert.equal((await me(k)).status, 200, 'the logout is held while the test runs');
+    assert.ok(hasAudit(await auditActions(), 'vibe.auth.logout.held'));
+    const idpHop = await fetch(popup.location, { redirect: 'manual' });
+    const cb = new URL(idpHop.headers.get('location'));
+    const result = await api(cb.pathname + cb.search, { browser: k.browser });
+    assert.equal(result.status, 200, result.text);
+    assert.match(result.text, /Signed in as kurt@kisaes\.com/);
+    assert.equal((await me(k)).status, 200, 'the admin is still signed in after the test');
+    assert.equal((await sql('SELECT oidc_sid FROM auth_sessions_oidc WHERE sid = $1', [claimsOf(k.access_token).sid]))[0].oidc_sid, 'idp-sid-T2');
+    assert.ok(hasAudit(await auditActions(), 'vibe.auth.session.rebound'), 'no session.rebound audit row');
+    // A late logout for the old IdP session ends nothing that moved on ...
+    const late = await api('/auth/oidc/backchannel', { method: 'POST', form: { logout_token: await idp.logoutToken({ sub: KURT.sub, sid: 'idp-sid-T1' }) } });
+    assert.equal(late.status, 200, late.text);
+    assert.equal((await me(k)).status, 200, 'a logout for the superseded IdP session must not end the moved session');
+    // ... and ending the NEW IdP session still ends the product session.
+    idp.nextSid = null;
+    const end = await api('/auth/oidc/backchannel', { method: 'POST', form: { logout_token: await idp.logoutToken({ sid: 'idp-sid-T2' }) } });
+    assert.equal(end.status, 200, end.text);
+    assert.equal((await me(k)).status, 401);
+  });
+
+  await step('test connection as ANOTHER IdP account: the held logout of the admin session is carried out', async () => {
+    await sleep(1100);
+    idp.user = KURT;
+    idp.nextSid = 'idp-sid-U1';
+    const k = await ssoLogin();
+    const t = await api('/auth/settings/test', { method: 'POST', bearer: k.access_token, json: {}, browser: k.browser });
+    assert.equal(t.status, 200, t.text);
+    const popup = await api(t.json.url, { browser: k.browser });
+    assert.equal(popup.status, 302, popup.text);
+    const held = await api('/auth/oidc/backchannel', { method: 'POST', form: { logout_token: await idp.logoutToken({ sub: KURT.sub, sid: 'idp-sid-U1' }) } });
+    assert.equal(held.status, 200, held.text);
+    assert.equal((await me(k)).status, 200, 'held while the test runs');
+    idp.user = PAT_IDP; // the admin signs in to the test as somebody else
+    idp.nextSid = 'idp-sid-U2';
+    const idpHop = await fetch(popup.location, { redirect: 'manual' });
+    const cb = new URL(idpHop.headers.get('location'));
+    const result = await api(cb.pathname + cb.search, { browser: k.browser });
+    assert.equal(result.status, 200, result.text);
+    idp.user = KURT;
+    idp.nextSid = null;
+    const m = await me(k);
+    assert.equal(m.status, 401, `a test as another account must carry out the held logout: ${m.text}`);
+    assert.equal((await sql('SELECT oidc_sid FROM auth_sessions_oidc WHERE sid = $1', [claimsOf(k.access_token).sid])).length, 0);
   });
 
   await step('7. the break-glass CLI (the image command) provisions an admin who can sign in locally; both are audited', async () => {

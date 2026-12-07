@@ -3,7 +3,7 @@
 # (the ENV near the end is a module PATH for the vibe-auth CLI, not a secret; the linter keys on "AUTH")
 # Multi-stage build for the API. Phase 28.
 
-FROM node:24-alpine AS base
+FROM node:24-alpine3.22 AS base
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
 
@@ -52,7 +52,7 @@ RUN pnpm --filter @vibe/shared build \
  && pnpm --filter @vibe/api build
 
 # ── runtime stage ───────────────────────────────────────────────────────
-FROM node:24-alpine AS runtime
+FROM node:24-alpine3.22 AS runtime
 WORKDIR /app
 # git is required at runtime by the skills sync job (simple-git spawns
 # `git` to fetch the skills repo). su-exec lets the entrypoint fix the
@@ -63,6 +63,9 @@ WORKDIR /app
 # `SET transaction_timeout` into every dump, which PostgreSQL 16 rejects on
 # restore — the backup looks fine and only fails when you need it. Alpine
 # keeps them side by side under /usr/libexec/postgresql<major>/.
+# The base is pinned to an Alpine release (node:24-alpine3.22) because the
+# floating node:24-alpine moved to Alpine 3.25, which has no
+# postgresql16-client. Keep every Dockerfile on the same Alpine release.
 RUN apk add --no-cache git su-exec postgresql16-client postgresql17-client \
  && corepack enable && corepack prepare pnpm@9.15.9 --activate
 COPY --from=builder /app/package.json /app/pnpm-workspace.yaml ./
