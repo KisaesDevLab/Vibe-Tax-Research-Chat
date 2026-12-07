@@ -50,12 +50,18 @@ export class FakeIdp {
     return (this.issuerOverride ?? this.opts.issuer ?? this.base + '/application/o/test/').replace(/\/+$/, '') + '/';
   }
 
-  async start() {
-    const kp = await generateKeyPair('RS256');
-    this.#priv = kp.privateKey;
-    this.#pub = kp.publicKey;
+  /**
+   * `port` (Tax Research Chat addition, not upstream): listen there instead of
+   * a free port, so a stopped IdP can come back with the same issuer.
+   */
+  async start(port = 0) {
+    if (!this.#priv) {
+      const kp = await generateKeyPair('RS256');
+      this.#priv = kp.privateKey;
+      this.#pub = kp.publicKey;
+    }
     this.server = createServer((req, res) => void this.#handle(req, res));
-    await new Promise((r) => this.server.listen(0, '127.0.0.1', r));
+    await new Promise((r) => this.server.listen(port, '127.0.0.1', r));
     const addr = this.server.address();
     this.port = typeof addr === 'object' && addr ? addr.port : 0;
     return this;

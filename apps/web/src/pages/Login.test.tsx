@@ -26,14 +26,24 @@ vi.mock('../components/AuthProvider', () => ({
   }),
 }));
 
-// The package panel is exercised in its own repo; here it just has to render its children.
-vi.mock('@kisaesdevlab/vibe-auth/react', () => ({
-  LoginPanel: ({ children }: { children?: React.ReactNode }) => (
-    <div data-testid="login-panel">{children}</div>
+// The package panel is exercised in its own repo; here it just has to render its children
+// (and say which loginError it was given). The login-error helpers are the real ones.
+vi.mock('@kisaesdevlab/vibe-auth/react', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@kisaesdevlab/vibe-auth/react')>()),
+  LoginPanel: ({
+    children,
+    loginError,
+  }: {
+    children?: React.ReactNode;
+    loginError?: string | null;
+  }) => (
+    <div data-testid="login-panel" data-login-error={String(loginError)}>
+      {children}
+    </div>
   ),
 }));
 
-import { LoginPage, parseSsoCode } from './Login';
+import { LoginPage, parseSsoCode, ssoStartErrorMessage } from './Login';
 
 function renderLogin(props: { breakglass?: boolean } = {}) {
   return render(
@@ -57,6 +67,37 @@ describe('parseSsoCode', () => {
     expect(parseSsoCode('#other=1')).toBeNull();
     expect(parseSsoCode('')).toBeNull();
     expect(parseSsoCode('#sso_code=')).toBeNull();
+  });
+});
+
+describe('?vibe_auth_error= (vibe-auth 1.0.30)', () => {
+  it('maps idp_unreachable to its own message and any other code to a generic one', () => {
+    expect(ssoStartErrorMessage('?vibe_auth_error=idp_unreachable')).toMatch(
+      /identity provider could not be reached/,
+    );
+    expect(ssoStartErrorMessage('?vibe_auth_error=something_new')).toBe(
+      'Single sign-on could not start. Please try again.',
+    );
+    expect(ssoStartErrorMessage('?reset=ok')).toBeNull();
+    expect(ssoStartErrorMessage('')).toBeNull();
+  });
+
+  it('shows the message once, outside the panel, and starts nothing', async () => {
+    apiMock.mockImplementation(async (path: string) => {
+      if (path === '/api/setup/status') return { admin_exists: true };
+      throw new Error(`unexpected ${path}`);
+    });
+    window.history.replaceState(null, '', '/login?vibe_auth_error=idp_unreachable');
+    renderLogin();
+    expect(screen.getAllByText(/identity provider could not be reached/)).toHaveLength(1);
+    expect(screen.getByTestId('login-panel')).toHaveAttribute('data-login-error', 'null');
+    await waitFor(() =>
+      expect(apiMock).toHaveBeenCalledWith('/api/setup/status', expect.anything()),
+    );
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(window.location.pathname + window.location.search).toBe(
+      '/login?vibe_auth_error=idp_unreachable',
+    );
   });
 });
 

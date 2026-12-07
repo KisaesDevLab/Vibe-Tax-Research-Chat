@@ -15,6 +15,9 @@
 // login-CSRF cookie set by /auth/oidc/start must reach the callback); a
 // callback from another browser is refused; Test connection as an SSO admin
 // keeps the session across the IdP's session swap (rebindIdentity).
+// vibe-auth 1.0.30 (step U1): with the IdP down, sign-in start sends the
+// browser back to the login page with ?vibe_auth_error=idp_unreachable (it
+// answered 503 before) and recovers once the IdP is back.
 //
 //   pnpm test:sso-e2e
 //
@@ -251,8 +254,11 @@ function serverEnv(mode, port) {
   };
 }
 
-/** Boot the api in `mode`; resolves once /api/health answers (and, for SSO modes, the IdP is discovered). */
-async function startServer(mode) {
+/**
+ * Boot the api in `mode`; resolves once /api/health answers (and, for SSO
+ * modes, the IdP is discovered, unless `waitForIdp` is false).
+ */
+async function startServer(mode, { waitForIdp = true } = {}) {
   // Each boot starts a fresh rate-limit window: the password limiter is 5 per
   // 15 minutes per address and its counters live in Redis across restarts.
   await redis.flushdb();
@@ -274,7 +280,7 @@ async function startServer(mode) {
     if (healthy) break;
   }
   if (!healthy) { await killTree(child); throw new Error(`api (${mode}) did not become healthy in 90 s`); }
-  if (mode !== 'local') {
+  if (mode !== 'local' && waitForIdp) {
     const until = Date.now() + 15_000;
     for (;;) {
       const s = await fetch(`${base}/auth/status`).then((r) => r.json()).catch(() => null);
@@ -899,6 +905,29 @@ async function main() {
     assert.equal((await api('/api/setup/status')).status, 200);
     idp.user = KURT;
     assert.equal((await me(await ssoLogin())).status, 200, 'SSO login still works in oidc_only');
+  });
+  await stopServer();
+
+  // ── Boot E: the IdP is down (vibe-auth 1.0.30) ────────────────────────
+  const idpPort = idp.port;
+  await idp.stop();
+  await startServer('both', { waitForIdp: false });
+  await step('U1. IdP down: start returns to the login page with idp_unreachable; recovers when it is back', async () => {
+    const s = (await api('/auth/status')).json;
+    assert.equal(s.oidc.enabled, true);
+    assert.equal(s.oidc.reachable, false, 'status probes the IdP instead of trusting an old discovery');
+    const down = await api('/auth/oidc/start');
+    assert.equal(down.status, 302, `start used to answer 503; now it redirects: ${down.status} ${down.text}`);
+    assert.equal(down.location, '/login?vibe_auth_error=idp_unreachable');
+    await idp.start(idpPort);
+    // A failed probe is reused for at most 5 s.
+    const until = Date.now() + 15_000;
+    for (;;) {
+      const up = await api('/auth/oidc/start');
+      if (up.status === 302 && up.location.startsWith(idp.base)) break;
+      if (Date.now() > until) assert.fail(`start did not recover: ${up.status} ${up.location}`);
+      await sleep(250);
+    }
   });
   await stopServer();
 }
