@@ -33,6 +33,19 @@ interface AuthCtx {
 
 const Ctx = createContext<AuthCtx | undefined>(undefined);
 
+/** The user id an access token names, or null if it cannot be read. */
+function tokenSubject(token: string | null): string | null {
+  try {
+    const part = token?.split('.')[1];
+    if (!part) return null;
+    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'));
+    const sub = (JSON.parse(json) as { sub?: unknown }).sub;
+    return typeof sub === 'string' ? sub : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
@@ -87,7 +100,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (me.id !== userIdRef.current) forgetSession();
           setUser(me);
         })
-        .catch(ended);
+        // A failure here (the network, the server busy) says nothing about
+        // whether the session ended: if it did, api() has dropped the tokens
+        // and onCleared has run. But the token may be somebody else's, so
+        // unless it names the same person this tab forgets what it holds.
+        .catch(() => {
+          if (tokenSubject(e.newValue) !== userIdRef.current) ended();
+        });
     };
     window.addEventListener('storage', onStorage);
     return () => {

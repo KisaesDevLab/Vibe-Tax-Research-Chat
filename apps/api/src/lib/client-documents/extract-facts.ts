@@ -17,7 +17,7 @@ const SHARED_SYSTEM = `You extract fact-pattern candidates from a tax document f
 Rules:
 - Emit candidates ONLY via the emit_fact_candidates tool.
 - Every candidate cites the page its evidence appears on ([[page N]] markers delimit pages).
-- PII discipline is absolute: never emit names, SSNs, EINs, addresses, or birthdates in any field. Owners are initials or role labels; dependents are age bands. Redaction placeholders like [REDACTED-SSN] must never appear in a value.
+- PII discipline is absolute: never emit names, SSNs, EINs, addresses, or birthdates in any field. Owners are initials or role labels; dependents are age bands. Redaction placeholders like [REDACTED-SSN] must never appear in a value. A masked address keeps its two-letter state after the placeholder ("[REDACTED-ADDRESS] MO"): read the address-block state from there.
 - path is a fact-schema path: a scalar path ('entity.type', 'household.filingStatus') sets a value; an array path ('ownership[]', 'carryforwards[]') appends the object in value.
 - value must match the fact schema for that path (enums exactly as specified in the form guide).
 - display is a short human label for the review screen, e.g. "S election effective 2020-01-01".

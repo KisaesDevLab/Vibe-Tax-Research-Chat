@@ -33,7 +33,7 @@ describe('detectPii', () => {
     const kinds = detectPii([text], { extended: true }).map((h) => h.kind);
     expect(kinds.sort()).toEqual(['address', 'dob', 'email', 'phone']);
     expect(maskAll(text, { extended: true })).toBe(
-      'JOHN Q SMITH [REDACTED-ADDRESS] [REDACTED-PHONE] [REDACTED-EMAIL] DOB [REDACTED-DOB] filed 03/01/2024',
+      'JOHN Q SMITH [REDACTED-ADDRESS] MO [REDACTED-PHONE] [REDACTED-EMAIL] DOB [REDACTED-DOB] filed 03/01/2024',
     );
     // Ordinary prose with a number and a street word is not an address.
     expect(detectPii(['held for 5 years in a way that'], { extended: true })).toHaveLength(0);
@@ -145,7 +145,7 @@ describe('maskRepeats', () => {
       expect(maskAll(text, { extended: true })).toBe(text);
     }
     expect(maskAll('Phone 417 555 0100; Springfield, MO 65807', { extended: true })).toBe(
-      'Phone [REDACTED-PHONE]; [REDACTED-ADDRESS]',
+      'Phone [REDACTED-PHONE]; [REDACTED-ADDRESS] MO',
     );
   });
 

@@ -16,8 +16,10 @@ The schema admits **no names, SSNs, EINs, or birthdates**:
 
 - `ownership[].owner` is a role label or initials.
 - `household.dependents[]` carries `ageBand` + `relationship` only.
-- Document text is Shield-redacted (`lib/pii`) before storage and before any
-  LLM call, so extraction can't see PII either.
+- Document text goes through the Shield pass (`lib/pii`) before storage and
+  before any LLM call. It masks what patterns can find (identifiers, contact
+  details, addresses, the client's known names); other personal details may
+  remain in the text, which is why the schema itself has no place for them.
 
 ## Provenance
 

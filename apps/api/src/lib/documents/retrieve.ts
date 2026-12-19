@@ -7,6 +7,7 @@
 // Best-effort: [] on any failure, never fails the chat turn.
 import { sql } from 'drizzle-orm';
 import { getDb } from '@vibe/db';
+import { questionForEmbedding } from '../pii/known-names.js';
 import { logger } from '../logger.js';
 import { getEmbeddingsClient } from '../embeddings/index.js';
 
@@ -33,13 +34,17 @@ export async function retrieveClientDocExcerpts(
   opts: DocRetrieveOptions,
 ): Promise<DocExcerpt[]> {
   if (!query || query.trim().length === 0) return [];
+  // The embeddings service is outside the router's data policies: it only
+  // ever gets the masked question, and nothing when that cannot be made.
+  const masked = await questionForEmbedding(query);
+  if (!masked) return [];
   const k = opts.k ?? DEFAULTS.k;
   const minSimilarity = opts.minSimilarity ?? DEFAULTS.minSimilarity;
 
   let queryVector: number[];
   try {
     const client = getEmbeddingsClient();
-    const result = await client.embed([query], 'query');
+    const result = await client.embed([masked], 'query');
     queryVector = result.vectors[0] ?? [];
   } catch (err) {
     logger.warn({ err }, 'client-doc retrieval skipped — embeddings client unavailable');

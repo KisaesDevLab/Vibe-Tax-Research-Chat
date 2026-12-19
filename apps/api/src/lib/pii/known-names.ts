@@ -57,15 +57,24 @@ const MAX_EMBED_CHARS = 8000;
 /**
  * The question as it may go to the embeddings service, which sits outside the
  * router's data policies: identifiers, contact details and every client's
- * known names masked. Null when the names could not be loaded: the caller
+ * known names masked. Both retrievals call this themselves, so no caller can
+ * hand them an unmasked question. A surname with nothing to say it is a name
+ * (no given name, title or possessive) is left: see detect.ts, 'firm' scope. Null when the names could not be loaded: the caller
  * skips retrieval for that turn, since sending the question unmasked is the
  * one thing this exists to prevent.
  */
 export async function questionForEmbedding(text: string): Promise<string | null> {
   try {
-    return maskAll(text.slice(0, MAX_EMBED_CHARS), {
+    // Cut at a space: half an identifier matches no pattern.
+    let cut = text;
+    if (text.length > MAX_EMBED_CHARS) {
+      const at = text.lastIndexOf(' ', MAX_EMBED_CHARS);
+      cut = at > 0 ? text.slice(0, at) : '';
+    }
+    return maskAll(cut, {
       extended: true,
       names: await allClientNames(),
+      nameScope: 'firm',
     });
   } catch (err) {
     logger.error({ err }, 'client names unavailable — retrieval skipped for this turn');

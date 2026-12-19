@@ -99,6 +99,10 @@ export function validateAiModeEnv(): string | null {
  * over public tax law, and client-owned documents are three different consent
  * and retention stories, so they never share a class.
  */
+// What an operator reads when choosing a data policy for the client-document
+// classes. It must not promise more than the Shield pass does.
+const SHIELD_SCOPE =
+  'identifiers, contact details and known client names masked; other personal details may remain';
 export const TRC_TASK_CLASSES = {
   /** Titles/tags/summaries derived from user chat content and uploads (NEW — starts local_only) */
   CONTENT_META: 'taxresearch_content_meta',
@@ -106,10 +110,11 @@ export const TRC_TASK_CLASSES = {
   MEMO_DRAFT: 'taxresearch_memo_draft',
   /** Admin authoring over public tax law: strategies, tables, skills (NEW — starts local_only) */
   AUTHORING: 'taxresearch_authoring',
-  /** Fact-pattern extraction from Shield-redacted client documents (NEW — starts local_only) */
+  /** Fact-pattern extraction from client documents after the Shield pass, which
+   *  masks patterns and is not de-identification (NEW — starts local_only) */
   FACT_EXTRACT: 'taxresearch_fact_extract',
   /**
-   * docType/tax-year classification over Shield-redacted client documents
+   * docType/tax-year classification over client documents after the Shield pass
    * (NEW — starts local_only).
    *
    * Deliberately NOT CONTENT_META. It reads client document text, not chat
@@ -448,15 +453,13 @@ export const TRC_TASK_CLASS_DECLARATIONS = [
   },
   {
     key: TRC_TASK_CLASSES.FACT_EXTRACT,
-    description:
-      'Fact-pattern extraction from Shield-redacted client tax documents (forced tool output)',
+    description: `Fact-pattern extraction from client tax documents (forced tool output). Text: ${SHIELD_SCOPE}.`,
     requires: { tools: true },
     defaultMaxTokens: 8000,
   },
   {
     key: TRC_TASK_CLASSES.CLIENT_DOC_META,
-    description:
-      'docType and tax-year classification of Shield-redacted client tax documents (forced tool output)',
+    description: `docType and tax-year classification of client tax documents (forced tool output). Text: ${SHIELD_SCOPE}.`,
     requires: { tools: true },
     defaultMaxTokens: 256,
   },

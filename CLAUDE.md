@@ -414,8 +414,9 @@ these invariants:
   if any of them diverge — bump them TOGETHER with `FACT_SCHEMA_VERSION`.
 - **Shield-before-inference is a pipeline ORDER invariant** in
   `lib/client-documents/ingest.ts`: tokens → pages → `shieldPages` (lib/pii
-  redaction) → classify/extract/chunk/embed. No document text reaches storage
-  or any LLM un-redacted; the fact schema structurally excludes PII. Don't
+  pattern masking) → classify/extract/chunk/embed. No document text reaches storage
+  or any LLM before that pass; it is not de-identification (see "Personal data"
+  below), and the fact schema structurally excludes PII. Don't
   reorder these steps.
 - **One embeddings stack.** `document_chunks` and its retrieval
   (`lib/documents/retrieve.ts`) use the SAME `getEmbeddingsClient()` as
@@ -614,7 +615,9 @@ archives, in the embeddings request and on the next user's screen. What holds th
   (`middleware/auth.ts`) refuses every non-GET for it and sits after `requireAuth` on the
   chats, clients, archives and planning routers and the three `/api/clients/:id/*` mounts. A
   NEW router that holds client data needs it too. The web app does not hide the controls yet;
-  a viewer who clicks one gets `403 read_only_role`.
+  a viewer who clicks one gets `403 read_only_role`. A POST that only reads goes in
+  `READ_ONLY_POSTS` (`middleware/auth.ts`, full path; today only strategy suggestions) — a
+  new read-style POST behind `requireWriter` silently breaks the viewer's page otherwise.
 - **The log.** `scrubErr` (`lib/request-log.ts`, wired into both the logger and pino-http)
   drops `body`, `detail`, `where`, `parameters`, `query`, `args` from every logged error:
   body-parser attaches the raw request body, Postgres the failing row, and `DB_DEBUG` every
@@ -631,21 +634,48 @@ archives, in the embeddings request and on the next user's screen. What holds th
   was not given passes through. Prompts say "identifiers, contact details and known client
   names masked; other personal details may remain" — do not write "PII redacted" anywhere.
 - **It runs over tax documents, so over-masking is a bug too.** Spaced digit groups need a
-  label (they are also a row of figures), a bare "TIN" is not a label, "Tax Court" is not a
-  street, a city line needs its comma and a real state. A surname that is an ordinary tax word
-  (`ORDINARY_WORDS`: Long, Page, Gross, Capital…) is masked only after a title or as a
-  possessive, and a one-word business name on that list is not masked at all. Full names run
-  before any surname alone, so a contact sharing the client's surname is masked whole.
-  `detect.test.ts` holds both directions; add a case there before changing a pattern.
-- **Name patterns are compiled once.** `allClientNames()` caches the firm's compiled names for
-  a minute and `detectPii` skips any name whose surname is not in the text; without both, a
-  chat turn at a firm with thousands of clients blocked the event loop for seconds.
+  label that says number ("Social security tax withheld 589.00 9500.00" is two W-2 amounts), a
+  bare "TIN" is not a label, "Tax Court" is not a street, "15 State CT" is W-2 box 15, a street
+  name is never a bare number, a city line needs its comma and a real state.
+  `corpus.test.ts` holds both sides: W-2 / 1040 / K-1 / SSA-1099 lines that must come through
+  unchanged whoever the clients are, and lines that must not survive. **Add the line there
+  before changing a pattern** — three review rounds were spent fixing one example and breaking
+  another.
+- **Names are matched by scope** (`DetectOptions.nameScope`). Always: the full name (written
+  as a name with an optional middle word, "Last, First", or adjacent in any case), and a
+  surname after a title or as a possessive. Then:
+  - `'client'` (a client's own pages): the surname alone, capitalised, is that client —
+    except in a case name ("v. Davis") and except surnames in `ORDINARY_WORDS` (Long, Page,
+    Roth, Child…), which stay title/possessive only. That list only has to be good enough for
+    one client's own documents.
+  - `'firm'` (a typed question against every client's names, `questionForEmbedding`): a
+    surname alone only when the given name is in the same text. No stoplist can work here:
+    somebody's surname is always also a term or a case ("Roth conversion", "the Davis
+    factors"). **So a bare surname in a question does reach the embeddings service.**
+    A record is split into its people ("John and Jane Smith", "John Smith & Jane Doe");
+    credentials and generation suffixes (MD, CPA, IV) are dropped; a business name stays one
+    name ("Smith & Jones LLP"). Full names are claimed longest first, before any surname alone.
+    A one-word business name ("Acme") is the exception that IS masked alone in firm scope, in
+    any letter case, unless it is under four letters or an ordinary word.
+  - **Owner decision (2026-12-19): masking is best-effort.** A review is "clean" when it has
+    no finding outside the pattern masking; a masking miss goes into `corpus.test.ts` and
+    does not block a push. A bare surname reaching the embeddings service is accepted.
+  - A pattern loop that retries after an overlap must advance by CODE POINT: with the `u`
+    flag, a `lastIndex` inside a surrogate pair snaps back and the loop never ends (a client
+    name starting outside the basic plane hung the server).
+- **A masked address keeps its state** (`PiiHit.keep` → "[REDACTED-ADDRESS] MO"): extraction
+  reads `stateFootprint` from the address block, and a state alone identifies nobody.
+- **Name patterns are compiled lazily.** `allClientNames()` caches the firm's names for a
+  minute, `detectPii` skips any name whose surname is not in the text and builds a name's
+  patterns only on first use; without that a chat turn at a firm with thousands of clients
+  blocked the event loop for seconds.
 - **Client documents** are masked at the extended level with the client's names before any
   text is stored, embedded or sent (`shieldPages`). Documents ingested before this change keep
   their old chunks until re-ingested. Chat attachments are still not masked (by design).
-- **Embeddings sit outside the router's data policies**, so `questionForEmbedding` masks the question
-  (extended, every client's names) before either retrieval, only when one will run. If the
-  names cannot be loaded the turn goes without retrieval: it never falls back to unmasked.
+- **Embeddings sit outside the router's data policies**, so both retrieval functions (`retrieveReferenceExcerpts`,
+  `retrieveClientDocExcerpts`) call `questionForEmbedding` themselves — no route, including
+  Admin → References → test retrieval, can pass them an unmasked question. If the names
+  cannot be loaded the retrieval returns nothing: it never falls back to unmasked.
   `VoyageClient.embed` refuses while `ANTHROPIC_KILL_SWITCH` is on (`lib/kill-switch.ts`).
 - **Archives.** `accepted_redaction_ids` left out means every hit is masked; only a caller
   that showed someone the list may keep one. An accepted value is masked everywhere it is
@@ -658,10 +688,14 @@ archives, in the embeddings request and on the next user's screen. What holds th
   `endUserSessions` (refresh rows revoked + `u:<user>` on the revocation list), after the
   audit row is written.
 - **`GET /api/setup/restore/status` needs no sign-in**, so it answers only for a restore the
-  first-run page started, with the fields that page shows.
+  first-run page started, with the fields that page shows. On failure it returns the real
+  message only for phases in `SAFE_ERROR_PHASES` (inspect, prepare, extract — the operator's
+  own file or passphrase); later phases get a fixed sentence, and `stderrTail` (it can quote
+  rows) never leaves the server log.
 - **Browser.** Sign-out, sign-in, a failed refresh and another tab changing the session
   all clear the React Query cache and the stored active client (`tokenStore.onCleared`, the
-  `storage` event).
+  `storage` event). A tab that sees the tokens change ends its session only when the new
+  token's `sub` is another user — a failed `/me` alone is not a sign-out.
   Markdown never renders `<img>` (an image address is fetched on render and can carry the
   conversation); nginx adds `img-src`/`connect-src 'self'` as the backstop. `/api` responses
   are `no-store`.
