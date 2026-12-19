@@ -38,6 +38,35 @@ const PRESENTED_PLUS = ['presented', 'engaged', 'delivered'];
  */
 const ENQUEUE_TIMEOUT_MS = 5000;
 
+// A deliverable is only reachable through the plan it belongs to. Without this
+// any plan id in the URL opened any client's deliverable, and its public link.
+const NO_PLAN = '00000000-0000-0000-0000-000000000000';
+function planIdOf(req: { params: Record<string, string | undefined> }): string {
+  const id = req.params.id ?? '';
+  return uuidSchema.safeParse(id).success ? id : NO_PLAN;
+}
+
+async function clientIdOfPlan(planId: string): Promise<string | null> {
+  const [plan] = await getDb()
+    .select({ client_id: plans.client_id })
+    .from(plans)
+    .where(eq(plans.id, planId))
+    .limit(1);
+  return plan?.client_id ?? null;
+}
+
+async function inPlan(
+  req: { params: Record<string, string | undefined> },
+  deliverableId: string,
+): Promise<boolean> {
+  const [row] = await getDb()
+    .select({ id: deliverables.id })
+    .from(deliverables)
+    .where(and(eq(deliverables.id, deliverableId), eq(deliverables.plan_id, planIdOf(req))))
+    .limit(1);
+  return !!row;
+}
+
 async function enqueueWithTimeout(job: Promise<unknown>): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -146,7 +175,7 @@ deliverablesRouter.get('/:deliverableId/download', async (req, res) => {
   const [row] = await getDb()
     .select()
     .from(deliverables)
-    .where(eq(deliverables.id, deliverableId))
+    .where(and(eq(deliverables.id, deliverableId), eq(deliverables.plan_id, planIdOf(req))))
     .limit(1);
   if (!row || row.status !== 'ready' || !row.storage_ref) {
     res.status(404).json({ error: 'not_ready' });
@@ -193,7 +222,7 @@ deliverablesRouter.post('/:deliverableId/links', async (req, res) => {
   const [row] = await db
     .select()
     .from(deliverables)
-    .where(eq(deliverables.id, deliverableId))
+    .where(and(eq(deliverables.id, deliverableId), eq(deliverables.plan_id, planIdOf(req))))
     .limit(1);
   if (!row || row.status !== 'ready') {
     res.status(404).json({ error: 'not_ready' });
@@ -221,7 +250,11 @@ deliverablesRouter.post('/:deliverableId/links', async (req, res) => {
     action: 'deliverable.link.create',
     target_type: 'deliverable',
     target_id: row.id,
-    metadata: { expires_at: minted.expiresAt.toISOString() },
+    // client_id puts the link on the client's Activity tab.
+    metadata: {
+      expires_at: minted.expiresAt.toISOString(),
+      client_id: await clientIdOfPlan(row.plan_id),
+    },
     ip: req.ip,
   });
   res.status(201).json({
@@ -236,6 +269,10 @@ deliverablesRouter.get('/:deliverableId/links', async (req, res) => {
     res.status(400).json({ error: 'bad_request' });
     return;
   }
+  if (!(await inPlan(req, deliverableId))) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
   const rows = await getDb()
     .select()
     .from(deliverable_links)
@@ -248,6 +285,10 @@ deliverablesRouter.delete('/:deliverableId/links/:linkId', async (req, res) => {
   const { deliverableId, linkId } = req.params as { deliverableId: string; linkId: string };
   if (!uuidSchema.safeParse(deliverableId).success || !uuidSchema.safeParse(linkId).success) {
     res.status(400).json({ error: 'bad_request' });
+    return;
+  }
+  if (!(await inPlan(req, deliverableId))) {
+    res.status(404).json({ error: 'not_found' });
     return;
   }
   const updated = await getDb()
@@ -266,7 +307,7 @@ deliverablesRouter.delete('/:deliverableId/links/:linkId', async (req, res) => {
     action: 'deliverable.link.revoke',
     target_type: 'deliverable',
     target_id: deliverableId,
-    metadata: { link_id: linkId },
+    metadata: { link_id: linkId, client_id: await clientIdOfPlan(planIdOf(req)) },
     ip: req.ip,
   });
   res.status(204).end();

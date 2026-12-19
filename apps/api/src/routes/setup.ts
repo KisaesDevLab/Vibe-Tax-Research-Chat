@@ -149,7 +149,27 @@ setupRouter.get('/restore/status', async (_req, res) => {
     res.json({ status: 'idle' });
     return;
   }
-  res.json(j.status === 'succeeded' ? j : redactJournal(j));
+  // No sign-in here, so only what the first-run restore page shows, and only
+  // for a restore that page started. An admin's restore is read through the
+  // admin route; its journal names tables, row counts and server paths.
+  if (j.entry !== 'setup') {
+    res.json({ status: 'idle' });
+    return;
+  }
+  res.json({
+    status: j.status,
+    phase: j.phase,
+    phases: j.phases,
+    archive: j.archive && { appVersion: j.archive.appVersion, createdAt: j.archive.createdAt },
+    extract: j.extract && { bytesRead: j.extract.bytesRead, bytesTotal: j.extract.bytesTotal },
+    load: j.load && { tocTotal: j.load.tocTotal, tocDone: j.load.tocDone },
+    error: j.error,
+    result: j.result && {
+      masterKeyMatches: j.result.masterKeyMatches,
+      keyFromArchive: null,
+      filesRestored: j.result.filesRestored,
+    },
+  });
 });
 
 setupRouter.post(

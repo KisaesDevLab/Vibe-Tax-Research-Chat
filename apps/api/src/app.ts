@@ -13,7 +13,7 @@ import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import pinoHttp from 'pino-http';
 import { logger } from './lib/logger.js';
-import { requestLogSerializers } from './lib/request-log.js';
+import { requestLogSerializers, scrubUrl } from './lib/request-log.js';
 import { env } from './config/env.js';
 
 import { healthRouter } from './routes/health.js';
@@ -43,7 +43,7 @@ import { webhooksRouter } from './routes/webhooks/index.js';
 import { setupRouter } from './routes/setup.js';
 import { clientErrorsRouter, adminClientErrorsRouter } from './routes/client-errors.js';
 import { mountBullBoard } from './routes/admin/bull-board.js';
-import { requireAuth, requireRole } from './middleware/auth.js';
+import { requireAuth, requireRole, requireWriter } from './middleware/auth.js';
 import { corsOptions } from './lib/cors.js';
 import { vibeAuthMiddleware } from './lib/vibeAuth.js';
 
@@ -101,6 +101,13 @@ export function createApp(): Express {
   // that applies requireAuth. Everything outside /auth/* passes through.
   app.use(vibeAuthMiddleware());
 
+  // Responses hold client data: no browser or proxy may keep a copy. (Routes
+  // that stream set their own header after this.)
+  app.use(['/api', '/admin/queues'], (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   app.use('/api/health', healthRouter);
   app.use('/api/ping', pingRouter);
   app.use('/api/setup', setupRouter);
@@ -127,10 +134,22 @@ export function createApp(): Express {
   // TP-9 — public signed-link downloads (token IS the credential) and the
   // client Documents tab feed.
   app.use('/api/dl', dlRouter);
-  app.use('/api/clients/:id/deliverables', requireAuth, requirePlanning, clientDeliverablesRouter);
+  app.use(
+    '/api/clients/:id/deliverables',
+    requireAuth,
+    requireWriter,
+    requirePlanning,
+    clientDeliverablesRouter,
+  );
   // TP-3a — client fact patterns + source documents.
-  app.use('/api/clients/:id/facts', requireAuth, requirePlanning, clientFactsRouter);
-  app.use('/api/clients/:id/documents', requireAuth, requirePlanning, clientDocumentsRouter);
+  app.use('/api/clients/:id/facts', requireAuth, requireWriter, requirePlanning, clientFactsRouter);
+  app.use(
+    '/api/clients/:id/documents',
+    requireAuth,
+    requireWriter,
+    requirePlanning,
+    clientDocumentsRouter,
+  );
 
   // 404
   app.use((req, res) => {
@@ -140,7 +159,14 @@ export function createApp(): Express {
   // Error handler — never leak stack traces in prod, never log secrets.
   const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     const status = (err as { status?: number }).status ?? 500;
-    logger.error({ err, path: req.path, method: req.method }, 'request failed');
+    const path = scrubUrl(req.path);
+    const bodyError = (err as { type?: unknown }).type;
+    if (typeof bodyError === 'string') {
+      // body-parser: the error and its message can quote the request body.
+      logger.warn({ type: bodyError, status, path, method: req.method }, 'request body rejected');
+    } else {
+      logger.error({ err, path, method: req.method }, 'request failed');
+    }
     res.status(status).json({
       error: status === 500 ? 'internal_error' : (err.message ?? 'error'),
       ...(env.NODE_ENV === 'development' && status === 500 ? { detail: String(err) } : {}),

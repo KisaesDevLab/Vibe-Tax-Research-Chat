@@ -281,17 +281,22 @@ export async function deleteArchive(backupDir: string, name: string): Promise<bo
   return true;
 }
 
-/** Remove orphaned .partial archives and spool files older than a day —
- *  leftovers of a process that died mid-backup. Called at boot. */
-export async function sweepOrphans(backupDir: string, backupTmpDir: string): Promise<void> {
-  const dayAgo = Date.now() - 24 * 3600 * 1000;
+/** Remove orphaned .partial archives and spool files — leftovers of a process
+ *  that died mid-backup; the .dump is the whole database, unencrypted. At boot
+ *  nothing else is running, so age does not matter there (maxAgeMs 0). */
+export async function sweepOrphans(
+  backupDir: string,
+  backupTmpDir: string,
+  maxAgeMs = 24 * 3600 * 1000,
+): Promise<void> {
+  const dayAgo = Date.now() - maxAgeMs;
   for (const dir of [backupDir, backupTmpDir]) {
     const entries = await readdir(dir).catch(() => [] as string[]);
     for (const name of entries) {
       if (!name.endsWith('.partial') && !name.endsWith('.dump') && !name.endsWith('.toc')) continue;
       const abs = path.join(dir, name);
       const st = await stat(abs).catch(() => null);
-      if (st && st.mtimeMs < dayAgo) await rm(abs, { force: true }).catch(() => {});
+      if (st && st.mtimeMs <= dayAgo) await rm(abs, { force: true }).catch(() => {});
     }
   }
 }

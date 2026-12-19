@@ -8,6 +8,8 @@ import { getDb } from '@vibe/db';
 import { users, password_reset_tokens } from '@vibe/db/schema';
 import { requireAuth, requireRole } from '../../middleware/auth.js';
 import { audit } from '../../lib/audit.js';
+import { logger } from '../../lib/logger.js';
+import { endUserSessions } from '../../lib/vibeAuth.js';
 import { hashToken } from '../../lib/jwt.js';
 import { buildMailer } from '../../lib/email/index.js';
 import { notificationsEmailQueue } from '../../jobs/queues.js';
@@ -25,6 +27,18 @@ const BREAKGLASS_PROTECTED = {
     'The break-glass admin cannot be disabled, demoted, deleted or re-addressed. ' +
     'Rotate its password with `vibe-auth breakglass rotate`.',
 } as const;
+
+/** False when the person could not be signed out: the account change stands
+ *  and is audited, and the admin is told the sessions may live on (≤15 min). */
+async function endSessions(userId: string): Promise<boolean> {
+  try {
+    await endUserSessions(userId);
+    return true;
+  } catch (err) {
+    logger.error({ err, user_id: userId }, 'sessions could not be ended');
+    return false;
+  }
+}
 
 export const adminUsersRouter = Router();
 
@@ -208,6 +222,14 @@ adminUsersRouter.patch('/:id', async (req, res) => {
     metadata: parsed.data,
     ip: req.ip,
   });
+  // After the audit row, so a failure here cannot leave the change unrecorded.
+  const roleChanged = parsed.data.role !== undefined && parsed.data.role !== target.role;
+  if (roleChanged || parsed.data.is_active === false) {
+    if (!(await endSessions(target.id))) {
+      res.status(500).json({ error: 'sessions_not_ended' });
+      return;
+    }
+  }
   res.status(204).end();
 });
 
@@ -288,13 +310,18 @@ adminUsersRouter.post('/:id/send-reset', async (req, res) => {
     expires_at: expiresAt,
     created_via: 'admin',
   });
-  await notificationsEmailQueue.add('password-reset', {
-    kind: 'password-reset',
-    user_id: target.id,
-    email: target.email,
-    token,
-    expires_at: expiresAt.toISOString(),
-  });
+  await notificationsEmailQueue.add(
+    'password-reset',
+    {
+      kind: 'password-reset',
+      user_id: target.id,
+      email: target.email,
+      token,
+      expires_at: expiresAt.toISOString(),
+    },
+    // The payload holds the token in clear: keep it no longer than needed.
+    { removeOnComplete: true, removeOnFail: { age: 3600 } },
+  );
   await audit({
     actor_user_id: req.auth!.user_id,
     action: 'admin.user.send_reset_email',
@@ -352,5 +379,9 @@ adminUsersRouter.delete('/:id', async (req, res) => {
     target_id: req.params.id,
     ip: req.ip,
   });
+  if (!(await endSessions(target.id))) {
+    res.status(500).json({ error: 'sessions_not_ended' });
+    return;
+  }
   res.status(204).end();
 });

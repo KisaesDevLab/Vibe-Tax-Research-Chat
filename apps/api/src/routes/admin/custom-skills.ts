@@ -244,7 +244,7 @@ adminCustomSkillsRouter.post('/draft-from-document', upload.single('file'), asyn
     });
   } catch (err) {
     const msg = (err as Error).message ?? '';
-    logger.error({ err, filename: req.file.originalname }, 'draft-from-document failed');
+    logger.error({ err }, 'draft-from-document failed');
     if (msg.toLowerCase().includes('anthropic api key is not configured')) {
       res.status(412).json({ error: 'anthropic_key_missing' });
       return;

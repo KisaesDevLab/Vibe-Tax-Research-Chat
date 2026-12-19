@@ -603,6 +603,72 @@ the user's DevTools console.
   Client errors lists, dismisses and clears them (both audited). Identifiers and error
   text only — never chat or document content.
 
+### Personal data: where it may go, and what keeps it out of the rest
+
+A review traced planted identifiers through the running app and found them in the log, in
+archives, in the embeddings request and on the next user's screen. What holds the line now:
+
+- **Sharing model (decided, not accidental).** Clients, plans, client documents and archives
+  are firm-wide: every signed-in account reads them. Chats are owner-or-admin until archived;
+  archiving publishes a chat to the firm. The `viewer` role is read-only: `requireWriter`
+  (`middleware/auth.ts`) refuses every non-GET for it and sits after `requireAuth` on the
+  chats, clients, archives and planning routers and the three `/api/clients/:id/*` mounts. A
+  NEW router that holds client data needs it too. The web app does not hide the controls yet;
+  a viewer who clicks one gets `403 read_only_role`.
+- **The log.** `scrubErr` (`lib/request-log.ts`, wired into both the logger and pino-http)
+  drops `body`, `detail`, `where`, `parameters`, `query`, `args` from every logged error:
+  body-parser attaches the raw request body, Postgres the failing row, and `DB_DEBUG` every
+  bound parameter. The error handler logs a body-parser failure by `type` only (V8's message
+  quotes the text). `Content-Disposition` file names are dropped from response logs. Never log
+  a chat title, a file name, an email, a client-error message or model output: log an id or a
+  length.
+- **Detection is patterns, and its output is never "PII-free".** `lib/pii/detect.ts` has two
+  levels. Core (the archive review list): dashed SSN, dashed EIN with or without a label,
+  labelled 9-digit runs, labelled spaced SSN, labelled account numbers. Extended (anything
+  masked without review): also phone, email, a date that directly follows a birth-date label,
+  street / PO box / "City, ST ZIP" addresses, and the names it is handed
+  (`lib/pii/known-names.ts`: the client, its contacts, and records merged into it). A name it
+  was not given passes through. Prompts say "identifiers, contact details and known client
+  names masked; other personal details may remain" — do not write "PII redacted" anywhere.
+- **It runs over tax documents, so over-masking is a bug too.** Spaced digit groups need a
+  label (they are also a row of figures), a bare "TIN" is not a label, "Tax Court" is not a
+  street, a city line needs its comma and a real state. A surname that is an ordinary tax word
+  (`ORDINARY_WORDS`: Long, Page, Gross, Capital…) is masked only after a title or as a
+  possessive, and a one-word business name on that list is not masked at all. Full names run
+  before any surname alone, so a contact sharing the client's surname is masked whole.
+  `detect.test.ts` holds both directions; add a case there before changing a pattern.
+- **Name patterns are compiled once.** `allClientNames()` caches the firm's compiled names for
+  a minute and `detectPii` skips any name whose surname is not in the text; without both, a
+  chat turn at a firm with thousands of clients blocked the event loop for seconds.
+- **Client documents** are masked at the extended level with the client's names before any
+  text is stored, embedded or sent (`shieldPages`). Documents ingested before this change keep
+  their old chunks until re-ingested. Chat attachments are still not masked (by design).
+- **Embeddings sit outside the router's data policies**, so `questionForEmbedding` masks the question
+  (extended, every client's names) before either retrieval, only when one will run. If the
+  names cannot be loaded the turn goes without retrieval: it never falls back to unmasked.
+  `VoyageClient.embed` refuses while `ANTHROPIC_KILL_SWITCH` is on (`lib/kill-switch.ts`).
+- **Archives.** `accepted_redaction_ids` left out means every hit is masked; only a caller
+  that showed someone the list may keep one. An accepted value is masked everywhere it is
+  frozen (later messages, queries, chat title, archive title, tags, note, the citation and
+  compliance records).
+- **Deliverables are reachable only through their own plan** (`planIdOf` / `inPlan` in
+  `routes/planning/deliverables.ts`); link audits carry `client_id` so they show on the
+  client's Activity tab.
+- **Sessions end with the account.** Disabling, deleting or re-roling a user calls
+  `endUserSessions` (refresh rows revoked + `u:<user>` on the revocation list), after the
+  audit row is written.
+- **`GET /api/setup/restore/status` needs no sign-in**, so it answers only for a restore the
+  first-run page started, with the fields that page shows.
+- **Browser.** Sign-out, sign-in, a failed refresh and another tab changing the session
+  all clear the React Query cache and the stored active client (`tokenStore.onCleared`, the
+  `storage` event).
+  Markdown never renders `<img>` (an image address is fetched on render and can carry the
+  conversation); nginx adds `img-src`/`connect-src 'self'` as the backstop. `/api` responses
+  are `no-store`.
+- **Disk.** Deleting a chat removes `ATTACHMENTS_DIR/<chatId>`. `sweepOrphans` runs at boot
+  with no age limit, after restore recovery
+  (a backup that died leaves the whole database unencrypted in the spool).
+
 ## Open architectural decisions
 
 See `QUESTIONS.md` for ambiguities resolved with applied defaults during the autonomous build.

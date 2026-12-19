@@ -44,6 +44,7 @@ import {
 import { selectSkills } from '@vibe/shared';
 import { computeCost } from '../../lib/cost/calc.js';
 import { getSetting } from '../../lib/settings-store.js';
+import { questionForEmbedding } from '../../lib/pii/known-names.js';
 import { logger } from '../../lib/logger.js';
 import { extractAuthorities, decorateVerification } from '../../lib/parsing/authorities.js';
 import { extractCompliance } from '../../lib/parsing/compliance.js';
@@ -331,9 +332,11 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
   // excerpts. The per-chat toggle (chat.use_reference_library) lets a
   // researcher disable the library for memo-writing turns where they
   // want primary-authority-only.
-  const referenceExcerpts = chat.use_reference_library
-    ? await retrieveReferenceExcerpts(parsed.data.content)
-    : [];
+  // Masked once, and only when a retrieval will actually run.
+  let masked: Promise<string | null> | undefined;
+  const embedQuery = () => (masked ??= questionForEmbedding(parsed.data.content));
+  const referenceQuery = chat.use_reference_library ? await embedQuery() : null;
+  const referenceExcerpts = referenceQuery ? await retrieveReferenceExcerpts(referenceQuery) : [];
   const referenceBlock = formatExcerptsForPrompt(referenceExcerpts);
 
   // TP-8a — plan-mode context: fact snapshot + strategy preamble, plus
@@ -392,9 +395,10 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
           strategyContent,
           scenarioSelections: scenario?.selections ?? [],
         });
-        docExcerpts = await retrieveClientDocExcerpts(parsed.data.content, {
-          clientId: plan.client_id,
-        });
+        const docQuery = await embedQuery();
+        docExcerpts = docQuery
+          ? await retrieveClientDocExcerpts(docQuery, { clientId: plan.client_id })
+          : [];
         docBlock = formatDocExcerptsForPrompt(docExcerpts);
       }
     } catch (err) {

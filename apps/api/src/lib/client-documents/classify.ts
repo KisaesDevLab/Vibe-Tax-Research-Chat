@@ -82,7 +82,7 @@ export async function classifyDocTypeLlm(
         messages: [
           {
             role: 'user',
-            content: `First page of the document (PII redacted):\n\n${redactedPageOneText.slice(0, 6000)}`,
+            content: `First page of the document (identifiers, contact details and the client's known names are masked; other personal details may remain and must not be repeated):\n\n${redactedPageOneText.slice(0, 6000)}`,
           },
         ],
         tools: [

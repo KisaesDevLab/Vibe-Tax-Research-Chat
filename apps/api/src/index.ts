@@ -8,6 +8,7 @@ import { startWorkers } from './jobs/workers.js';
 import { recoverOrphanedStreams } from './lib/stream-recovery.js';
 import { loadAiModeOverride, registerTrcTaskClasses } from './lib/anthropic/router-mode.js';
 import { recoverRestore, defaultEngineConfig } from './lib/backup/engine.js';
+import { sweepOrphans } from './lib/backup/backup-job.js';
 import { initVibeAuth, startVibeAuth } from './lib/vibeAuth.js';
 
 // Last-line-of-defense: any promise that escapes our handlers should be
@@ -45,6 +46,13 @@ async function start(): Promise<void> {
       'restore crash-recovery failed — the restore journal has details; the app will still try to start',
     );
   }
+
+  // A backup that died mid-run leaves an unencrypted database dump in the spool.
+  // After restore recovery, which may still want its own files; by now no
+  // backup or restore is in flight in this process.
+  await sweepOrphans(backupDir(), backupTmpDir(), 0).catch((err) =>
+    logger.error({ err }, 'backup spool sweep failed'),
+  );
 
   // Auto-migrate before binding the listener. Default off so the standalone
   // install flow stays "operator runs db:migrate:prod explicitly"; the

@@ -4,7 +4,7 @@ import { Router } from 'express';
 import { eq } from 'drizzle-orm';
 import { getDb } from '@vibe/db';
 import { users } from '@vibe/db/schema';
-import { requireAuth } from '../../middleware/auth.js';
+import { requireAuth, requireWriter } from '../../middleware/auth.js';
 import { requirePlanning } from '../../middleware/planning-flag.js';
 import { planningStrategiesRouter } from './strategies.js';
 import { plansRouter } from './plans.js';
@@ -17,7 +17,7 @@ import { planChatRouter } from './plan-chat.js';
 import { pendingFactsRouter } from './pending-facts.js';
 
 export const planningRouter = Router();
-planningRouter.use(requireAuth, requirePlanning);
+planningRouter.use(requireAuth, requireWriter, requirePlanning);
 
 // QA round 1 — reviewer picker data source. Any planning user can list
 // potential reviewing partners (id + display identity only); assignment

@@ -1,7 +1,7 @@
 // TP-11 — wire types for research-session archival.
 export interface PiiHitDTO {
   id: string;
-  kind: 'ssn' | 'ein' | 'account';
+  kind: 'ssn' | 'ein' | 'account' | 'phone' | 'email' | 'dob' | 'address' | 'name';
   match: string;
   context: string;
   location: { message_index: number; start: number; end: number };

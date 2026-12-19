@@ -33,7 +33,17 @@ function remove(key: string): void {
   }
 }
 
+const ACCESS_STORAGE_KEY = ACCESS_KEY;
+const cleared = new Set<() => void>();
+
 export const tokenStore = {
+  /** The key another tab's sign-in or sign-out shows up under (`storage` event). */
+  accessKey: ACCESS_STORAGE_KEY,
+  /** Called whenever this tab drops its tokens: sign-out, or a refresh that failed. */
+  onCleared(fn: () => void): () => void {
+    cleared.add(fn);
+    return () => cleared.delete(fn);
+  },
   getAccess(): string | null {
     return read(ACCESS_KEY);
   },
@@ -47,5 +57,6 @@ export const tokenStore = {
   clear(): void {
     remove(ACCESS_KEY);
     remove(REFRESH_KEY);
+    for (const fn of cleared) fn();
   },
 };

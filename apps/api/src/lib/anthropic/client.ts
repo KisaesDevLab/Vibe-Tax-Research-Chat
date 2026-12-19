@@ -19,6 +19,7 @@
 //     carrying request/response SHA-256 hashes — payloads themselves are
 //     never persisted.
 
+import { killSwitchOn } from '../kill-switch.js';
 import crypto from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { getSetting } from '../settings-store.js';
@@ -42,11 +43,6 @@ export interface AnthropicHandle {
   // Raw key — included so callers that bypass the SDK (multipart uploads
   // for /v1/skills, etc.) can sign their own request. Never logged.
   api_key: string;
-}
-
-function killSwitchOn(): boolean {
-  const v = (process.env.ANTHROPIC_KILL_SWITCH ?? '').trim().toLowerCase();
-  return v === '1' || v === 'true' || v === 'on';
 }
 
 function shieldBaseUrl(): string | undefined {

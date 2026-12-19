@@ -100,7 +100,10 @@ export function createServer(): express.Express {
   });
 
   const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
-    logger.error({ err, path: req.path }, 'authority-mcp error');
+    const bodyError = (err as { type?: unknown }).type;
+    // body-parser errors carry the raw request body.
+    if (typeof bodyError === 'string') logger.warn({ type: bodyError, path: req.path }, 'bad body');
+    else logger.error({ err, path: req.path }, 'authority-mcp error');
     res.status(500).json({ error: 'internal_error' });
   };
   app.use(errorHandler);

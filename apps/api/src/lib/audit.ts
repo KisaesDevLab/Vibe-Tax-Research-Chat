@@ -26,6 +26,10 @@ export async function audit(event: AuditEvent): Promise<void> {
       });
   } catch (err) {
     // Audit must never crash a request, but it must be loud in logs.
-    logger.error({ err, event }, 'audit write failed');
+    // Not the event's metadata or ip: they name clients, files and people.
+    logger.error(
+      { err, action: event.action, target_type: event.target_type, target_id: event.target_id },
+      'audit write failed',
+    );
   }
 }

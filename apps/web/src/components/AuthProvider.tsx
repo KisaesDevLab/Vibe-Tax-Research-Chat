@@ -1,8 +1,18 @@
 // Phase 3 — auth context.
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { AuthUser } from '@vibe/shared';
 import { api, ApiError } from '../lib/api';
+import { useQueryClient } from '@tanstack/react-query';
 import { tokenStore } from '../lib/token-store';
+import { clearActiveClients } from '../lib/active-client';
 
 /** What POST /api/auth/login and POST /api/auth/sso/exchange both return. */
 export interface LoginResponse {
@@ -26,6 +36,13 @@ const Ctx = createContext<AuthCtx | undefined>(undefined);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  // Everything one person loaded goes when the session changes hands: on a
+  // shared computer the next person must not be shown the last one's chats.
+  const forgetSession = useCallback(() => {
+    queryClient.clear();
+    clearActiveClients();
+  }, [queryClient]);
 
   const refresh = useCallback(async () => {
     if (!tokenStore.getAccess()) {
@@ -50,10 +67,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
-  const completeLogin = useCallback((r: LoginResponse) => {
-    tokenStore.set(r.access_token, r.refresh_token);
-    setUser(r.user);
-  }, []);
+  // The session can end without the Sign out button: a refresh that fails (the
+  // account was disabled), or another tab signing out or signing someone else
+  // in. Either way this tab must stop showing what the last person loaded.
+  const userIdRef = useRef<string | null>(null);
+  userIdRef.current = user?.id ?? null;
+  useEffect(() => {
+    const ended = () => {
+      forgetSession();
+      setUser(null);
+    };
+    const offCleared = tokenStore.onCleared(ended);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== tokenStore.accessKey) return;
+      if (!e.newValue) return ended();
+      // A new token: the same person's refresh, or somebody else.
+      void api<AuthUser>('/api/auth/me')
+        .then((me) => {
+          if (me.id !== userIdRef.current) forgetSession();
+          setUser(me);
+        })
+        .catch(ended);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      offCleared();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [forgetSession]);
+
+  const completeLogin = useCallback(
+    (r: LoginResponse) => {
+      forgetSession();
+      tokenStore.set(r.access_token, r.refresh_token);
+      setUser(r.user);
+    },
+    [forgetSession],
+  );
 
   const login = useCallback(
     async (email: string, password: string) => {
@@ -76,8 +126,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    // Clearing the tokens ends the session here (see onCleared below).
     tokenStore.clear();
-    setUser(null);
   }, []);
 
   return (
