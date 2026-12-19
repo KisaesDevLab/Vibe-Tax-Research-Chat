@@ -1,5 +1,5 @@
 // TP-3a — client-owned versioned fact patterns, client source documents with
-// per-page Shield-redacted chunks, and plan fact snapshots.
+// per-page chunks after the Shield pass, and plan fact snapshots.
 //
 // Versioning: one client_fact_patterns row per version; the current version
 // is the row with superseded_at IS NULL, enforced by a hand-written partial

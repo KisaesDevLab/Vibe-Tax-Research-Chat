@@ -21,6 +21,9 @@ import { beginRestore, defaultEngineConfig } from '../lib/backup/engine.js';
 import { readJournal, redactJournal, RestoreLockError } from '../lib/backup/journal.js';
 import { ACCESS_COOKIE_NAME, accessCookieOptions } from '../lib/cookies.js';
 
+// Phases that fail before any database text can reach an error message.
+const SAFE_ERROR_PHASES = new Set<string>(['inspect', 'prepare', 'extract']);
+
 export const setupRouter = Router();
 
 setupRouter.get('/status', async (_req, res) => {
@@ -163,7 +166,16 @@ setupRouter.get('/restore/status', async (_req, res) => {
     archive: j.archive && { appVersion: j.archive.appVersion, createdAt: j.archive.createdAt },
     extract: j.extract && { bytesRead: j.extract.bytesRead, bytesTotal: j.extract.bytesTotal },
     load: j.load && { tocTotal: j.load.tocTotal, tocDone: j.load.tocDone },
-    error: j.error,
+    // Never stderrTail, and no message from a database phase: pg_restore
+    // quotes the row it failed on. Before the load the message is one of ours
+    // (wrong passphrase, not a backup, a tool missing) and the page needs it.
+    error: j.error && {
+      phase: j.error.phase,
+      code: j.error.code,
+      message: SAFE_ERROR_PHASES.has(j.error.phase)
+        ? j.error.message
+        : 'The restore failed. The server log has the details.',
+    },
     result: j.result && {
       masterKeyMatches: j.result.masterKeyMatches,
       keyFromArchive: null,

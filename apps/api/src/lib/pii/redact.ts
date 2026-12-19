@@ -32,7 +32,8 @@ export function applyRedactions(texts: string[], accepted: PiiHit[]): string[] {
     if (!hitsHere || hitsHere.length === 0) return text;
     let out = text;
     for (const hit of [...hitsHere].sort((a, b) => b.location.start - a.location.start)) {
-      out = out.slice(0, hit.location.start) + PLACEHOLDER[hit.kind] + out.slice(hit.location.end);
+      const mask = hit.keep ? `${PLACEHOLDER[hit.kind]} ${hit.keep}` : PLACEHOLDER[hit.kind];
+      out = out.slice(0, hit.location.start) + mask + out.slice(hit.location.end);
     }
     return out;
   });

@@ -105,8 +105,19 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
  * deletes, public links, or chat turns billed to the firm's key. Goes after
  * requireAuth on every router that holds client or chat data.
  */
+/**
+ * POSTs that only read: a query too large for a URL. Matched on the full
+ * path, so nothing is exempt by accident of where a router is mounted. Add a
+ * route here only if it changes nothing and spends nothing.
+ */
+const READ_ONLY_POSTS = new Set(['/api/planning/strategies/suggest']);
+
 export function requireWriter(req: Request, res: Response, next: NextFunction): void {
-  if (req.auth?.role === 'viewer' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+  const path = (req.originalUrl ?? '').split('?')[0]!.replace(/\/+$/, '');
+  const reads =
+    ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ||
+    (req.method === 'POST' && READ_ONLY_POSTS.has(path));
+  if (req.auth?.role === 'viewer' && !reads) {
     res.status(403).json({ error: 'read_only_role' });
     return;
   }

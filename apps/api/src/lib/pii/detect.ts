@@ -26,6 +26,8 @@ export interface PiiHit {
   /** ±40 chars around the match for the review UI. */
   context: string;
   location: { message_index: number; start: number; end: number };
+  /** Text kept beside the mask: the state of a masked address. */
+  keep?: string;
 }
 
 export interface KnownName {
@@ -35,8 +37,18 @@ export interface KnownName {
 }
 
 interface NamePatterns {
+  /** The full name, written as a name. */
   full: RegExp[];
+  /** The full name in any letter case, its words adjacent. */
+  loose: RegExp[];
+  /** The surname where the context says name: after a title, or possessive. */
+  marked: RegExp[];
+  /** The surname (or a one-word business name) alone, written as a name. */
   alone: RegExp[];
+  /** As `alone`, for a question checked against the whole firm's names. */
+  firmAlone: RegExp[];
+  /** The given name: finding it in the text is evidence for `alone`. */
+  given: RegExp | null;
 }
 
 /** A known name prepared for matching; see compileNames. */
@@ -51,12 +63,20 @@ export interface DetectOptions {
   extended?: boolean;
   /** Names to mask wherever they appear: the client and their contacts. */
   names?: KnownName[] | CompiledName[];
+  /**
+   * Whose names these are. 'client' (default): the names on the record the
+   * text belongs to. 'firm': every client's names against a typed question,
+   * where a surname alone is masked only with evidence that it is a name.
+   */
+  nameScope?: 'client' | 'firm';
 }
 
 const SSN_DASHED = /\b\d{3}-\d{2}-\d{4}\b/g;
 // "123 45 6789" and "123.45.6789", as tax software often prints them. Always
 // wants its label: three spaced groups are also a row of figures.
-const SSN_SPACED = /\b\d{3}[ .]\d{2}[ .]\d{4}\b/g;
+// The same separator twice, and not the start of a decimal: "589.00 9500.00"
+// is two amounts.
+const SSN_SPACED = /(?<![\d.,])\b\d{3}([ .])\d{2}\1\d{4}\b(?![.,]\d)/g;
 const EIN_DASHED = /\b\d{2}-\d{7}\b/g;
 const BARE_9 = /\b\d{9}\b/g;
 const ACCOUNT_RUN = /\b\d{8,17}\b/g;
@@ -64,9 +84,12 @@ const ACCOUNT_RUN = /\b\d{8,17}\b/g;
 // Not a bare "TIN": "TIN matching" is a tax topic, and a ruling number beside
 // it is not a taxpayer's number.
 const SSN_LABEL = /\b(ssn|social security|itin|taxpayer identification|taxpayer id)\b/i;
+// For the spaced form the label must say number: "Social security tax withheld"
+// labels a row of W-2 amounts.
+const SSN_NUMBER_LABEL =
+  /\b(ssn|ss#|social\s+security\s+(?:number|no\b|#)|itin|taxpayer\s+id(?:entification)?(?:\s+number|\s+no\b)?)/i;
 const EIN_LABEL = /\b(ein|employer identification|fein|tax id)\b/i;
 const ACCOUNT_LABEL = /\b(account|acct|routing|iban)\b/i;
-const DOB_LABEL = /\b(dob|d\.o\.b\.?|date of birth|birth ?date|born)\b/gi;
 const PHONE_LABEL = /\b(phone|telephone|tel|cell|mobile|fax)\b/i;
 
 const EMAIL = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,4}\b/g;
@@ -114,7 +137,15 @@ const SUFFIXES = [
   'Trl',
   'Loop',
 ];
-const SUFFIX = SUFFIXES.flatMap((s) => [s, s.toUpperCase()]).join('|');
+// "15 State CT" is box 15 of a Connecticut W-2.
+const SUFFIX = SUFFIXES.flatMap((s) => [s, s.toUpperCase()])
+  .map((s) => (s.toLowerCase() === 'ct' ? `(?<!State\\s+)(?<!STATE\\s+)${s}` : s))
+  .join('|');
+// A word of a street name: starts with a letter, or is an ordinal ("5TH").
+// Never a bare number, which is a figure in the next column.
+// A bare number only directly before the suffix ("W 42 ST"), never as a
+// figure in the next column.
+const STREET_WORD = `(?:[A-Z][A-Za-z.'-]*|\\d+(?:[Ss][Tt]|[Nn][Dd]|[Rr][Dd]|[Tt][Hh])|\\d{1,3}(?=\\s+(?:${SUFFIX})\\b))`;
 // "In 2023 Tax Court held": a court is not a street.
 const COURTS = ['Tax', 'Supreme', 'District', 'Circuit', 'Appeals', 'Claims', 'Bankruptcy'];
 const NOT_A_COURT = COURTS.flatMap((c) => [c, c.toUpperCase()])
@@ -128,13 +159,26 @@ const ZIP = '\\d{5}(?:-\\d{4})?';
 // After a street line the comma is optional ("SPRINGFIELD MO 65807").
 const AFTER_STREET = `(?:[,\\s]+${CITY},?\\s+(?:${STATES})\\s+${ZIP})?`;
 const STREET = new RegExp(
-  `\\b\\d{1,6}\\s+(?:[A-Z0-9][A-Za-z0-9.'-]*\\s+){1,4}${NOT_A_COURT}(?:${SUFFIX})\\b\\.?${UNIT}${AFTER_STREET}`,
+  // The house number is a whole number of its own, not the tail of an
+  // identifier or an amount ("123-45-6789 123 MAIN ST", "4100.00 123 OAK ST").
+  // A hyphenated house number is one number ("86-10 Roosevelt Ave"). The
+  // fewest words that reach a suffix, so "123 MAIN ST HARTFORD CT 06103" ends
+  // its street at ST and takes the city line whole.
+  `(?<!\\d)(?<!\\d[.,-])\\b\\d{1,6}(?:-\\d{1,6})?\\s+(?:${STREET_WORD}\\s+){1,4}?${NOT_A_COURT}(?:${SUFFIX})\\b\\.?${UNIT}${AFTER_STREET}`,
   'g',
 );
 const PO_BOX = new RegExp(`\\bP\\.?\\s?O\\.?\\s+(?:Box|BOX)\\s+\\d+${AFTER_STREET}`, 'g');
 // Standing alone it needs the comma and a real state: "Code DD 12500" and
 // "INCOME IS 85000" are a box code and a total.
 const CITY_LINE = new RegExp(`\\b${CITY},\\s*(?:${STATES})\\s+${ZIP}\\b`, 'g');
+
+const ADDRESS_STATE = new RegExp(`\\b(${STATES})\\s+${ZIP}$`);
+// A birth date is a date that directly follows its label; any other date
+// nearby (a filing date, a tax year end) is left alone.
+const BIRTH_DATE = new RegExp(
+  `(?<=\\b(?:dob|d\\.o\\.b\\.?|date of birth|birth ?date|born)\\b[^\\d\\n]{0,20}(?:\\n[^\\d\\n]{0,20})?)${DATE.source}`,
+  'gi',
+);
 
 const CONTEXT_RADIUS = 40;
 
@@ -149,14 +193,18 @@ function labelNear(text: string, start: number, end: number, label: RegExp): boo
   return label.test(contextAround(text, start, end));
 }
 
-// Words in an entity's name that say nothing about who it is.
+// Words in a name that say nothing about who it is.
 const NAME_NOISE =
-  /^(llc|inc|incorporated|corp|corporation|co|company|lp|llp|ltd|pllc|pc|the|and|of|mr|mrs|ms|dr|jr|sr|ii|iii)$/i;
+  /^(llc|inc|incorporated|corp|corporation|co|company|lp|llp|ltd|pllc|pc|the|and|of|mr|mrs|ms|dr|miss)$/i;
+// After a person's name: generation and credentials. "John Smith MD" is John Smith.
+const PERSON_NOISE = /^(jr|sr|ii|iii|iv|md|cpa|dds|dmd|esq|phd|jd|rn|dvm|ea)$/i;
 
-// Surnames and one-word business names that are also words a tax document is
-// full of. Masking them wherever they stand would wreck the text ("Long-term
-// capital gains" for a client named Long), so they are only masked where the
-// context says name.
+// Names that are also words a tax document or a tax question is full of.
+// Masking them wherever they stand would wreck the text ("Long-term capital
+// gains" for a client named Long, "Roth IRA" for one named Roth), so they are
+// only masked where the context says name: after a title, or as a possessive.
+// The list cannot be complete. It only has to cover a client's OWN documents:
+// a typed question never has a lone surname masked without evidence (below).
 const ORDINARY_WORDS = new Set(
   (
     'long short page gross capital price young cash gain gains loss trust bond stock sales bill ' +
@@ -167,7 +215,15 @@ const ORDINARY_WORDS = new Set(
     'cross sharp fair fine free even level round square prior post senior junior chase stone ' +
     'rose wood woods lake rivers bridge church temple school college power service ' +
     'services partner partners holding holdings group global national american united general ' +
-    'property properties management consulting associates enterprises solutions ventures'
+    'property properties management consulting associates enterprises solutions ventures ' +
+    'roth child children head able simple hope pell keogh will wills mark foundation schedule ' +
+    'state states federal saving savings exempt dependent single married farm farms home office ' +
+    'city county worker workers employee employer payer payee owner member agent trustee donor ' +
+    'buyer seller lender holder farmer labor medical health dental energy vehicle mineral timber ' +
+    'royalty dividend dividends pension annuity security securities equity option options ' +
+    'future futures swap note notes lease loan loans mortgage refund penalty return returns ' +
+    'report summary statement amount amounts balance payment payments deposit deposits transfer ' +
+    'exchange sale purchase other others subtotal medicare section part parts class unit units'
   ).split(' '),
 );
 
@@ -176,92 +232,169 @@ const WORD_END = '(?![\\p{L}\\p{N}])';
 // A name on its own is not the start of a compound ("Long-term").
 const NAME_END = '(?![\\p{L}\\p{N}]|-\\p{L})';
 const POSSESSIVE = "(?:['’]s)?";
+const TITLE = '(?<=\\b(?:Mr|Mrs|Ms|Dr|Miss|MR|MRS|MS|DR|MISS)\\.?\\s)';
+// "United States v. Davis", "Welch v. Helvering": a case, not the client.
+// Lower case with its full stop only: "TINA V. SMITH" is a middle initial.
+const NOT_A_CASE = '(?<!\\bvs?\\.\\s)';
+const NOT_A_CASE_AFTER = '(?!\\s+vs?\\.\\s)';
+// Between the words of a name: a middle name or initial, or "and" / "&".
+// Also the small words a record's name is stripped of ("Estate of John Smith",
+// "Friends of the Library"): up to two words in all.
+const GAP =
+  "[\\s,.&]+(?:(?:and|And|AND|of|Of|OF|the|The|THE|\\p{Lu}[\\p{L}'’-]*\\.?)[\\s,.&]+){0,2}";
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** A word as a name is written: a capital first, the rest in either case, so
+ *  "McDonald", "Mcdonald" and "MCDONALD" are one name whatever the record's
+ *  casing. Never all lower case, which is a word. Either apostrophe. */
+function written(word: string): string {
+  return [...word]
+    .map((ch, i) => {
+      if (ch === "'" || ch === '’') return "['’]";
+      const upper = ch.toUpperCase();
+      const lower = ch.toLowerCase();
+      if (upper === lower) return escapeRe(ch);
+      // A particle recorded in lower case ("de", "van") may stay so.
+      if (i === 0) return ch === lower ? `[${escapeRe(upper)}${escapeRe(lower)}]` : escapeRe(upper);
+      return `[${escapeRe(upper)}${escapeRe(lower)}]`;
+    })
+    .join('');
+}
+
+function wordsOf(text: string, person: boolean): string[] {
+  return text
+    .split(/[\s,]+/)
+    .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter((w) => w.length >= 2 && !NAME_NOISE.test(w) && !(person && PERSON_NOISE.test(w)));
+}
+
 /**
- * Patterns for one known name. `full`: the words in order (a middle name or
- * initial may sit between them), "Last, First", and for several given names
- * each with the surname. `alone`: a person's surname by itself, written as a
- * name. Null when the name is too short or too ordinary to match safely.
+ * The people or the business a record names, each as its words. A person's
+ * record may hold two people ("John and Jane Smith", "John Smith & Jane Doe")
+ * and may be written surname first ("Smith, John Q"); a business name is one
+ * name however many surnames it carries ("Smith & Jones LLP").
  */
-function compileName(known: KnownName): CompiledName | null {
-  const words = nameWords(known);
-  if (words.length === 0) return null;
+function namesOn(known: KnownName): { people: string[][]; record: string[] } {
+  if (!known.person) {
+    const words = wordsOf(known.name, false);
+    return { people: words.length > 0 ? [words] : [], record: words };
+  }
+  // Each person apart first, then surname-first turned round: "Smith, John &
+  // Doe, Jane", "De La Cruz, Maria".
+  const parts = known.name.split(/\s+(?:and|&)\s+|\s*&\s*/i).map((part) => {
+    const comma = /^([^,]+),\s*(\S.*)$/.exec(part.trim());
+    return comma && !PERSON_NOISE.test(comma[2]!.trim()) ? `${comma[2]} ${comma[1]}` : part;
+  });
+  const raw = parts.join(' ');
+  const people = parts.map((part) => wordsOf(part, true)).filter((words) => words.length > 0);
+  // "John and Jane Smith": John takes the surname of the last person.
+  const last = people[people.length - 1];
+  if (last && last.length > 1) {
+    const surname = last[last.length - 1]!;
+    for (const p of people.slice(0, -1)) if (p.length === 1) p.push(surname);
+  }
+  return { people, record: wordsOf(raw, true) };
+}
+
+function compileOne(words: string[], person: boolean): CompiledName | null {
   const surname = words[words.length - 1]!;
   const ordinary = ORDINARY_WORDS.has(surname.toLowerCase());
-  if (words.length === 1 && (surname.length < 4 || ordinary)) return null;
+  // One word: a business too ordinary or too short to tell from a word, or a
+  // person known by so little that only "Mr. Li" or "Li's" says name.
+  if (words.length === 1 && !person && (surname.length < 4 || ordinary)) return null;
+  if (words.length === 1 && surname.length < 2) return null;
   let built: NamePatterns | undefined;
   return {
-    needle: surname.toLowerCase(),
-    patterns: () => (built ??= buildPatterns(known, words, ordinary)),
+    needle: surname.toLowerCase().replace(/’/g, "'"),
+    patterns: () => (built ??= buildPatterns(words, person, ordinary)),
   };
 }
 
-function nameWords(known: KnownName): string[] {
-  let raw = known.name;
-  // A person recorded as "Smith, John Q": the surname is the first word.
-  const comma = /^([^,\s]+),\s*(\S.*)$/.exec(raw);
-  if (known.person && comma) raw = `${comma[2]} ${comma[1]}`;
-  const words = raw
-    .split(/[\s,]+/)
-    .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
-    .filter((w) => w.length >= 2 && !NAME_NOISE.test(w));
-  return words;
-}
-
-function buildPatterns(known: KnownName, words: string[], ordinary: boolean): NamePatterns {
-  const esc = words.map(escapeRe);
+function buildPatterns(words: string[], person: boolean, ordinary: boolean): NamePatterns {
   const surname = words[words.length - 1]!;
+  const last = written(surname);
+  const re = (source: string, flags = 'gu') => new RegExp(source, flags);
+  const marked = [re(`(?:${TITLE}${last}${POSSESSIVE}|${WORD_START}${last}['’]s)${NAME_END}`)];
+  const lone = `${WORD_START}${NOT_A_CASE}${last}${POSSESSIVE}${NAME_END}${NOT_A_CASE_AFTER}`;
+
   if (words.length === 1) {
-    return { full: [new RegExp(`${WORD_START}${esc[0]}${NAME_END}`, 'giu')], alone: [] };
+    // A person on the record by one word ("J. Smith" keeps only Smith): on
+    // their own pages that word is them, like any surname.
+    const distinct = surname.length >= 4 && !ordinary;
+    if (person) {
+      return {
+        full: [],
+        loose: [],
+        marked,
+        alone: distinct ? [re(lone)] : [],
+        firmAlone: [],
+        given: null,
+      };
+    }
+    // A one-word business name: in a question, in any letter case. Short and
+    // ordinary ones never get this far.
+    const anyCase = `${WORD_START}${escapeRe(surname)}${POSSESSIVE}${NAME_END}`;
+    return {
+      full: [],
+      loose: [],
+      marked,
+      alone: [re(lone)],
+      firmAlone: [re(anyCase, 'giu')],
+      given: null,
+    };
   }
 
-  const gap = '[\\s,.]+(?:\\p{L}+\\.?[\\s,.]+)?';
-  const first = esc[0]!;
-  const last = esc[esc.length - 1]!;
+  const first = written(words[0]!);
   const full = [
-    new RegExp(`${WORD_START}${esc.join(gap)}${POSSESSIVE}${WORD_END}`, 'giu'),
-    new RegExp(`${WORD_START}${last}[\\s,]+${first}(?:[\\s,.]+\\p{L}\\.?)?${WORD_END}`, 'giu'),
+    re(`${WORD_START}${words.map(written).join(GAP)}${POSSESSIVE}${WORD_END}`),
+    // "SMITH, JOHN Q" and "Smith John", as transcripts and K-1s print it.
+    re(`${WORD_START}${last}[\\s,]+${first}(?:[\\s,.]+\\p{Lu}\\.?)?${WORD_END}`),
   ];
-  // "John and Jane Smith": each of them with the surname.
-  if (known.person && words.length > 2) {
-    for (const given of esc.slice(0, -1)) {
-      full.push(new RegExp(`${WORD_START}${given}${gap}${last}${POSSESSIVE}${WORD_END}`, 'giu'));
+  // Each given name with the surname: "John Quincy Smith" is also "John Smith".
+  if (person && words.length > 2) {
+    for (const given of words.slice(0, -1)) {
+      full.push(re(`${WORD_START}${written(given)}${GAP}${last}${POSSESSIVE}${WORD_END}`));
     }
   }
-
-  const alone: RegExp[] = [];
-  if (known.person && surname.length >= 4) {
-    // As a name is written: as it is on the record ("McDonald", "O'Brien"),
-    // capitalised, or all capitals. Never lower case, which is a word.
-    const title = surname[0]!.toUpperCase() + surname.slice(1).toLowerCase();
-    const forms = [...new Set([surname, title, surname.toUpperCase()])]
-      .filter((f) => f !== f.toLowerCase())
-      .map(escapeRe)
-      .join('|');
-    if (forms) {
-      const written = `(?:${forms})`;
-      alone.push(
-        ordinary
-          ? // "Mr. Long" and "Long's", never "Long-term capital gains".
-            new RegExp(
-              `(?:(?<=\\b(?:Mr|Mrs|Ms|Dr|Miss)\\.?\\s)${written}${POSSESSIVE}|${WORD_START}${written}['’]s)${NAME_END}`,
-              'gu',
-            )
-          : new RegExp(`${WORD_START}${written}${POSSESSIVE}${NAME_END}`, 'gu'),
-      );
-    }
-  }
-  return { full, alone };
+  // In any letter case, as a question is typed. Adjacent words only, and not
+  // for a name made of ordinary words ("the court will grant relief").
+  const loose = words.every((w) => ORDINARY_WORDS.has(w.toLowerCase()))
+    ? []
+    : [
+        re(`${WORD_START}${words.map(escapeRe).join('[\\s,.]+')}${POSSESSIVE}${WORD_END}`, 'giu'),
+        // "smith, john": surname first needs its comma in this form.
+        re(`${WORD_START}${escapeRe(surname)},\\s*${escapeRe(words[0]!)}${WORD_END}`, 'giu'),
+      ];
+  return {
+    full,
+    loose,
+    marked: person ? marked : [],
+    alone: person && surname.length >= 4 && !ordinary ? [re(lone)] : [],
+    firmAlone: [],
+    given: person && words[0]!.length >= 3 ? re(`${WORD_START}${first}${WORD_END}`, 'u') : null,
+  };
 }
 
 /** Prepare once and reuse. Cheap for a firm's whole client list: a name's
  *  patterns are only built when its surname appears in a text. */
 export function compileNames(names: KnownName[]): CompiledName[] {
-  return names.flatMap((n) => compileName(n) ?? []);
+  const out: CompiledName[] = [];
+  for (const known of names) {
+    const { people, record } = namesOn(known);
+    for (const words of people) {
+      const one = compileOne(words, known.person === true);
+      if (one) out.push(one);
+    }
+    // The record as it is written, whole: "John and Jane Smith".
+    if (people.length > 1 && record.length > 1) {
+      const whole = compileOne(record, false);
+      if (whole) out.push(whole);
+    }
+  }
+  return out;
 }
 
 function isCompiled(names: KnownName[] | CompiledName[]): names is CompiledName[] {
@@ -273,6 +406,7 @@ export function detectPii(texts: string[], options: DetectOptions = {}): PiiHit[
   let seq = 0;
   const given = options.names ?? [];
   const names = isCompiled(given) ? given : compileNames(given as KnownName[]);
+  const firm = options.nameScope === 'firm';
 
   for (let messageIndex = 0; messageIndex < texts.length; messageIndex++) {
     const text = texts[messageIndex]!;
@@ -281,24 +415,42 @@ export function detectPii(texts: string[], options: DetectOptions = {}): PiiHit[
     const claimed: Array<[number, number]> = [];
     const overlaps = (s: number, e: number) => claimed.some(([cs, ce]) => s < ce && e > cs);
 
-    const push = (kind: PiiKind, m: RegExpExecArray) => {
-      const start = m.index!;
-      const end = start + m[0].length;
+    const claim = (kind: PiiKind, start: number, end: number, match: string) => {
       if (end === start || overlaps(start, end)) return;
       claimed.push([start, end]);
+      // A state is not what makes an address personal, and the fact schema
+      // needs it (stateFootprint), so it is kept beside the mask.
+      const state = kind === 'address' ? ADDRESS_STATE.exec(match)?.[1] : undefined;
       hits.push({
         id: `pii-${messageIndex}-${seq++}`,
         kind,
-        match: m[0],
+        match,
         context: contextAround(text, start, end),
         location: { message_index: messageIndex, start, end },
+        ...(state ? { keep: state } : {}),
       });
     };
     const each = (re: RegExp, kind: PiiKind, label?: RegExp) => {
-      for (const m of text.matchAll(re)) {
-        const start = m.index!;
-        if (label && !labelNear(text, start, start + m[0].length, label)) continue;
-        push(kind, m as RegExpExecArray);
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text))) {
+        const start = m.index;
+        const end = start + m[0].length;
+        // By code point: on a /u pattern an index inside a surrogate pair
+        // snaps back and finds the same match for ever.
+        const next = start + ((text.codePointAt(start) ?? 0) > 0xffff ? 2 : 1);
+        if (end === start) {
+          re.lastIndex = next;
+          continue;
+        }
+        if (label && !labelNear(text, start, end, label)) continue;
+        if (overlaps(start, end)) {
+          // Not dropped whole: what it should have found may start later
+          // ("…6789 123 MAIN ST" behind a claimed SSN).
+          re.lastIndex = next;
+          continue;
+        }
+        claim(kind, start, end, m[0]);
       }
     };
 
@@ -307,34 +459,45 @@ export function detectPii(texts: string[], options: DetectOptions = {}): PiiHit[
     each(EIN_DASHED, 'ein');
     each(BARE_9, 'ssn', SSN_LABEL);
     each(BARE_9, 'ein', EIN_LABEL);
-    each(SSN_SPACED, 'ssn', SSN_LABEL);
+    each(SSN_SPACED, 'ssn', SSN_NUMBER_LABEL);
     each(ACCOUNT_RUN, 'account', ACCOUNT_LABEL);
 
     if (options.extended) {
       each(EMAIL, 'email');
       each(PHONE, 'phone');
       each(PHONE_SPACED, 'phone', PHONE_LABEL);
-      // A birth date is a date that directly follows its label; any other date
-      // nearby (a filing date, a tax year end) is left alone.
-      for (const m of text.matchAll(DATE)) {
-        const before = text.slice(Math.max(0, m.index! - 30), m.index!);
-        const label = [...before.matchAll(DOB_LABEL)].pop();
-        if (!label) continue;
-        const between = before.slice(label.index! + label[0].length);
-        if (!/\d/.test(between)) push('dob', m as RegExpExecArray);
-      }
+      each(BIRTH_DATE, 'dob');
       each(STREET, 'address');
       each(PO_BOX, 'address');
       each(CITY_LINE, 'address');
     }
 
     if (names.length > 0) {
-      const lower = text.toLowerCase();
-      const present = names.filter((n) => lower.includes(n.needle));
+      const lower = text.toLowerCase().replace(/’/g, "'");
+      const present = names.filter((n) => lower.includes(n.needle)).map((n) => n.patterns());
       // Every full name before any surname alone: "Jane Smith" must be taken
-      // whole before the client's "Smith" pattern claims half of it.
-      for (const n of present) for (const re of n.patterns().full) each(re, 'name');
-      for (const n of present) for (const re of n.patterns().alone) each(re, 'name');
+      // whole before the client's "Smith" pattern claims half of it. Longest
+      // first among the full names themselves: "John and Jane Smith" before
+      // "Jane Smith".
+      const whole: RegExpExecArray[] = [];
+      for (const p of present) {
+        for (const re of [...p.full, ...p.loose]) {
+          re.lastIndex = 0;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(text))) whole.push(m);
+        }
+      }
+      whole.sort((a, b) => b[0].length - a[0].length || a.index - b.index);
+      for (const m of whole) claim('name', m.index, m.index + m[0].length, m[0]);
+      for (const p of present) for (const re of p.marked) each(re, 'name');
+      for (const p of present) {
+        // A client's own pages: the surname alone is that client. A question
+        // checked against every client of the firm: only with evidence, since
+        // somebody's surname is always also a term or a case ("Roth
+        // conversion", "the Davis factors").
+        const evidence = !firm || (p.given !== null && p.given.test(text));
+        for (const re of evidence ? p.alone : p.firmAlone) each(re, 'name');
+      }
     }
   }
   return hits;
