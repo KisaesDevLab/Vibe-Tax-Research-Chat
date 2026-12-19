@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
+import { WebBudgetSection } from './WebBudgetSection';
 
 interface KeyStatus {
   configured: boolean;
@@ -219,6 +220,7 @@ export function AdminSettingsPage() {
       <PlanningModuleSection />
       <PlanReviewSection />
       <PlanMemosSection />
+      <WebBudgetSection />
       <WebResourceStrategySection />
       <EmailSettingsSection />
       <AppBaseUrlSection />

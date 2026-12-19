@@ -190,3 +190,18 @@ export function isAutoRetryable(info: StreamErrorInfo): boolean {
     info.kind === 'network'
   );
 }
+
+/**
+ * Note for a turn that ended cleanly but before the answer was complete. Neither
+ * uses the re-send wording: asking to continue picks up from the saved partial
+ * answer, while re-sending would pay for the same research again.
+ */
+export function stopReasonNote(stopReason: string): string | null {
+  if (stopReason === 'max_tokens') {
+    return '⚠ The answer above reached the length limit and was cut off. Ask the assistant to continue from where it stopped.';
+  }
+  if (stopReason === 'pause_turn') {
+    return '⚠ The research ran longer than one turn allows, so the answer above may be incomplete. Ask the assistant to continue from where it stopped.';
+  }
+  return null;
+}

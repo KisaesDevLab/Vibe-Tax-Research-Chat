@@ -320,7 +320,41 @@ Three follow-ons landed with the expansion:
   defaults, `seeds/models.json`, and migration 0018). The budget is per-MODEL in the DB, so
   the constant is only a fallback — changing it alone would have left every existing
   install on 4 searches. 0018 matches the old `8 AND 4` pair specifically, so admin-tuned
-  rows and the intentional 0/0 Haiku row are untouched.
+  rows and the intentional 0/0 Haiku row are untouched. Admins edit it per model under
+  Admin → Settings → Web research budget (`WebBudgetSection.tsx`, saved through the models
+  PATCH route); `MAX_WEB_BUDGET_PER_TURN` (@vibe/shared) caps both the UI and the route. Rows with `web_tools_enabled = false` are read-only there because the budget
+  is never sent for them.
+
+### Web tools are SERVER tools: `server_tool_use`, paused turns, and links across turns
+
+The stream handler only knew `tool_use`, so every web call was invisible: counts were
+always 0, `primary_source_consultations` stayed empty, fetch errors were never logged and
+no citation could show as verified. Rules (`lib/anthropic/chat.ts`, `web-results.ts`):
+
+- Web calls stream as `server_tool_use` plus a `web_*_tool_result` block. A failed call is a
+  200 whose result carries an `error_code`; it is logged as `claude.stream web tool failed`
+  with the domain only, never the query (it can carry client facts).
+- **`pause_turn` is not the end of a turn.** `streamChat` resends the paused content and
+  continues, at most `MAX_CONTINUATIONS` times, with the same container and tools. Blocks are
+  rebuilt from raw events because SDK 0.40.1 drops `server_tool_use` input from its final
+  message. `max_uses` is reduced by calls made from code execution, which the API forgets on
+  a resume; direct calls it still counts.
+- **Links travel in the user message.** History is replayed as text, and `web_fetch` refuses
+  a URL that appears only in the model's own output or the system prompt. Links returned by
+  earlier calls (`primary_source_consultations.sources`) are prepended to the next question.
+  Never add links lifted from the model's prose: that check exists to stop invented URLs.
+- **A turn can fail after part of it was paid for.** `streamChat` emits `spent` (cost by
+  then, output estimated for a request cut short) and `retry` (calls to forget, so a failed attempt's fetch cannot verify a citation).
+  Every early end goes through `savePartial` in `routes/chats/messages.ts`: text, pages and
+  cost are kept. The Stop button calls `POST /api/chats/:id/messages/stop`, which cancels the
+  request in flight. A dropped connection does NOT stop the turn: it finishes and is saved.
+  (The old `req.on('close')` handler never ran; Node closes `req` once its body is read.)
+- **Search queries are client data.** The model writes them, so `archives/snapshot.ts`
+  runs consultation queries and URLs through the same PII pass as messages (`piiTexts`),
+  and archives list successful calls only.
+- Token totals come from `message_delta` (running totals, web content included), not
+  `message_start`. Fetches have no per-call charge, so `web_fetch_unit_cost` is 0 (0025).
+- Do not send `code_execution_20250825` next to the `_20260209` web tools; the API rejects it.
 
 ### Strategy drafts: machine fields are restored in code
 

@@ -11,9 +11,10 @@ export const models = pgTable('models', {
   tokenizer_factor: numeric('tokenizer_factor', { precision: 6, scale: 3 })
     .notNull()
     .default('1.000'),
+  // Anthropic charges nothing per fetch, only for the tokens it pulls in.
   web_fetch_unit_cost: numeric('web_fetch_unit_cost', { precision: 10, scale: 4 })
     .notNull()
-    .default('0.0100'),
+    .default('0'),
   web_search_unit_cost: numeric('web_search_unit_cost', { precision: 10, scale: 4 })
     .notNull()
     .default('0.0100'),

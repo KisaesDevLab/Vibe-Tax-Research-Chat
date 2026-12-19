@@ -1,7 +1,7 @@
 // Phase 14 — SSE consumer for streaming chat. Reconnect, abort, partial render.
 import { useCallback, useRef, useState } from 'react';
 import type { ClarifyAnswer } from '@vibe/shared';
-import { apiUrl } from '../lib/api';
+import { apiFetch, apiUrl } from '../lib/api';
 import { tokenStore } from '../lib/token-store';
 
 export interface StreamUsage {
@@ -39,11 +39,13 @@ export interface SendExtras {
 export function useChatStream() {
   const [streaming, setStreaming] = useState<StreamingMessage | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const chatIdRef = useRef<string | null>(null);
 
   const send = useCallback(
     async (chatId: string, content: string, model_id?: string, extra?: SendExtras) => {
       const ac = new AbortController();
       abortRef.current = ac;
+      chatIdRef.current = chatId;
       setStreaming({
         text: '',
         usage: {},
@@ -202,8 +204,20 @@ export function useChatStream() {
     [],
   );
 
-  const abort = useCallback(() => {
-    abortRef.current?.abort();
+  // Dropping the connection alone leaves the server researching (by design: a
+  // closed tab still gets its answer), so Stop has to say so. It replies once the
+  // partial answer is saved, which is what the refetch after `done` picks up.
+  const abort = useCallback(async () => {
+    const ac = abortRef.current;
+    if (ac && chatIdRef.current) {
+      await apiFetch(`/api/chats/${chatIdRef.current}/messages/stop`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => undefined);
+    }
+    // The page may have moved on to another turn while we waited.
+    if (abortRef.current !== ac) return;
+    ac?.abort();
     abortRef.current = null;
     setStreaming((s) => (s ? { ...s, done: true } : null));
   }, []);

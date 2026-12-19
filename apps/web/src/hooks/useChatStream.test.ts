@@ -97,3 +97,38 @@ describe('useChatStream send() error paths', () => {
     expect(result.current.streaming?.error).toBeUndefined();
   });
 });
+
+describe('useChatStream abort()', () => {
+  it('tells the server to stop, then ends the turn without an error', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push(String(url));
+        if (String(url).endsWith('/messages/stop')) return new Response('{"stopped":1}');
+        // A stream that stays open until the client gives up on it.
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener('abort', () =>
+              controller.error(new DOMException('Aborted', 'AbortError')),
+            );
+          },
+        });
+        return new Response(body, { status: 200 });
+      }),
+    );
+    const { result } = renderHook(() => useChatStream());
+    let sending!: Promise<void>;
+    await act(async () => {
+      sending = result.current.send('chat-1', 'hello');
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    await act(async () => {
+      await result.current.abort();
+      await sending;
+    });
+    expect(calls.some((u) => u.endsWith('/api/chats/chat-1/messages/stop'))).toBe(true);
+    expect(result.current.streaming?.done).toBe(true);
+    expect(result.current.streaming?.error).toBeUndefined();
+  });
+});

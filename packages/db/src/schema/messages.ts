@@ -74,6 +74,8 @@ export const primary_source_consultations = pgTable(
     fetched_at: timestamp('fetched_at', { withTimezone: true }).notNull().defaultNow(),
     response_status: integer('response_status'),
     response_excerpt: text('response_excerpt'), // first 2KB
+    // Links the call returned; offered again on follow-up turns.
+    sources: jsonb('sources').$type<Array<{ url: string; title?: string }>>(),
     cited_in_authorities: boolean('cited_in_authorities').notNull().default(false),
   },
   (t) => ({

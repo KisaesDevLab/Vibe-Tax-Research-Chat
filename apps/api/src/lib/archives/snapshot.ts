@@ -1,9 +1,10 @@
 // TP-11 — builds the self-contained archive snapshot for a chat: full
 // transcript, citation records, and web-consultation audit trail. The
-// returned message texts are what the PII pass runs over; the caller
-// substitutes the redacted texts back in via buildSnapshot's `texts`
-// argument before freezing.
-import { eq, asc, inArray } from 'drizzle-orm';
+// returned `piiTexts` are what the PII pass runs over: the messages, then each
+// consultation's query and URL, which the model writes and which can repeat a
+// client identifier. The caller substitutes the redacted texts back in via
+// buildSnapshot's `texts` argument before freezing.
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { getDb } from '@vibe/db';
 import { messages, primary_source_consultations, type Chat } from '@vibe/db/schema';
 import type { ArchiveSnapshot } from '@vibe/db/schema';
@@ -11,6 +12,7 @@ import type { ArchiveSnapshot } from '@vibe/db/schema';
 export interface SnapshotSource {
   chat: Chat;
   messageTexts: string[]; // one entry per transcript message, pre-redaction
+  piiTexts: string[]; // messageTexts, then [query, url] per consultation
   buildSnapshot: (texts: string[]) => ArchiveSnapshot;
 }
 
@@ -28,10 +30,22 @@ export async function loadSnapshotSource(chat: Chat): Promise<SnapshotSource> {
       ? await db
           .select()
           .from(primary_source_consultations)
-          .where(inArray(primary_source_consultations.message_id, messageIds))
+          .where(
+            and(
+              inArray(primary_source_consultations.message_id, messageIds),
+              // A failed call consulted nothing, so it is not a source.
+              eq(primary_source_consultations.response_status, 200),
+            ),
+          )
+          // Stable: redaction ids are positional between draft and freeze.
+          .orderBy(
+            asc(primary_source_consultations.fetched_at),
+            asc(primary_source_consultations.id),
+          )
       : [];
 
   const messageTexts = msgs.map((m) => m.content);
+  const piiTexts = [...messageTexts, ...consultations.flatMap((c) => [c.query ?? '', c.url ?? ''])];
 
   const buildSnapshot = (texts: string[]): ArchiveSnapshot => ({
     chat: {
@@ -47,10 +61,10 @@ export async function loadSnapshotSource(chat: Chat): Promise<SnapshotSource> {
       authorities: m.authorities ?? undefined,
       compliance_check: m.compliance_check ?? undefined,
     })),
-    consultations: consultations.map((c) => ({
+    consultations: consultations.map((c, i) => ({
       tool_name: c.tool_name,
-      url: c.url,
-      query: c.query,
+      url: c.url && (texts[msgs.length + i * 2 + 1] ?? c.url),
+      query: c.query && (texts[msgs.length + i * 2] ?? c.query),
       domain: c.domain,
       fetched_at: c.fetched_at.toISOString(),
       cited_in_authorities: c.cited_in_authorities,
@@ -58,7 +72,7 @@ export async function loadSnapshotSource(chat: Chat): Promise<SnapshotSource> {
     archived_from_version: 1,
   });
 
-  return { chat, messageTexts, buildSnapshot };
+  return { chat, messageTexts, piiTexts, buildSnapshot };
 }
 
 // Plain-text projection of a snapshot for FTS. Includes titles and
