@@ -22,7 +22,7 @@ import { audit } from '../lib/audit.js';
 import { logger } from '../lib/logger.js';
 import { callClaude } from '../lib/anthropic/client.js';
 import { detectPii } from '../lib/pii/detect.js';
-import { applyRedactions } from '../lib/pii/redact.js';
+import { applyRedactions, maskRepeats } from '../lib/pii/redact.js';
 import { loadSnapshotSource, snapshotToText } from '../lib/archives/snapshot.js';
 import { sha256Canonical } from '../lib/canonical-json.js';
 import { buildArchivePdf } from '../lib/export/archive-pdf.js';
@@ -103,9 +103,13 @@ interface FreezeOpts {
 
 async function freezeArchive(opts: FreezeOpts) {
   const source = await loadSnapshotSource(opts.chat);
-  const hits = detectPii(source.messageTexts);
+  const hits = detectPii(source.piiTexts);
   const accepted = hits.filter((h) => opts.acceptedRedactionIds.includes(h.id));
-  const redactedTexts = applyRedactions(source.messageTexts, accepted);
+  const redactedTexts = maskRepeats(
+    applyRedactions(source.piiTexts, accepted),
+    accepted,
+    source.messageTexts.length,
+  );
   const snapshot = source.buildSnapshot(redactedTexts);
   const snapshotText = snapshotToText(snapshot);
   const sha256 = sha256Canonical(snapshot);
@@ -201,7 +205,7 @@ chatArchiveRouter.post('/draft', async (req, res) => {
   const source = await loadSnapshotSource(chat);
   const [{ title, tags }, pii_hits] = await Promise.all([
     draftTitleTags(chat, source.messageTexts),
-    Promise.resolve(detectPii(source.messageTexts)),
+    Promise.resolve(detectPii(source.piiTexts)),
   ]);
   res.json({ suggested_title: title, suggested_tags: tags, pii_hits });
 });
@@ -393,7 +397,7 @@ archivesRouter.post('/bulk', async (req, res) => {
       continue;
     }
     const source = await loadSnapshotSource(chat);
-    if (detectPii(source.messageTexts).length > 0) {
+    if (detectPii(source.piiTexts).length > 0) {
       piiReviewRequired.push(chatId);
       continue;
     }

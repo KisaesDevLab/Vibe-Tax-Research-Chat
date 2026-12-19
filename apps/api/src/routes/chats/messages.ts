@@ -7,9 +7,9 @@
 //   4. Forward deltas as SSE events.
 //   5. On 'tool_use' / 'tool_result': persist primary_source_consultations (Phase 17).
 //   6. On 'message_stop': persist assistant message + cost (Phase 15) + usage_event (Phase 24).
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { eq, asc, and, desc } from 'drizzle-orm';
+import { eq, asc, and, desc, isNotNull } from 'drizzle-orm';
 import { getDb } from '@vibe/db';
 import {
   chats,
@@ -29,8 +29,18 @@ import {
   SETTING_KEYS,
 } from '@vibe/db/schema';
 import { requireAuth } from '../../middleware/auth.js';
-import { streamChat, buildSystemPrompt } from '../../lib/anthropic/chat.js';
-import { describeStreamError, streamErrorNote } from '../../lib/anthropic/stream-errors.js';
+import { streamChat, buildSystemPrompt, type UsageSnapshot } from '../../lib/anthropic/chat.js';
+import {
+  describeStreamError,
+  stopReasonNote,
+  streamErrorNote,
+} from '../../lib/anthropic/stream-errors.js';
+import {
+  hostOf,
+  selectPriorSources,
+  urlKey,
+  type WebSource,
+} from '../../lib/anthropic/web-results.js';
 import { selectSkills } from '@vibe/shared';
 import { computeCost } from '../../lib/cost/calc.js';
 import { getSetting } from '../../lib/settings-store.js';
@@ -84,7 +94,52 @@ interface MergedParams {
   id: string;
 }
 
+interface ActiveTurn {
+  abort: AbortController;
+  /** Resolves once the turn has saved whatever it is going to save. */
+  finished: Promise<void>;
+}
+
+// Turns running in this process, by chat, so Stop can reach them.
+const activeTurns = new Map<string, Set<ActiveTurn>>();
+
+messagesRouter.post('/stop', async (req, res) => {
+  const chatId = (req.params as unknown as MergedParams).id;
+  const [chat] = await getDb().select().from(chats).where(eq(chats.id, chatId)).limit(1);
+  if (!chat || (chat.user_id !== req.auth!.user_id && req.auth!.role !== 'admin')) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+  const turns = [...(activeTurns.get(chatId) ?? [])];
+  // Answer only once the partial is saved, so the page's refetch finds it.
+  for (const turn of turns) turn.abort.abort();
+  await Promise.all(turns.map((turn) => turn.finished));
+  res.json({ stopped: turns.length });
+});
+
+// Registered before any work starts: retrieval can take seconds, and a Stop
+// pressed during it has to prevent the paid request that follows. A dropped
+// connection deliberately does NOT stop a turn: a closed tab or a phone going to
+// sleep lets it finish, and the answer is there on the next visit.
 messagesRouter.post('/', async (req, res) => {
+  const chatId = (req.params as unknown as MergedParams).id;
+  let finish!: () => void;
+  const turn: ActiveTurn = {
+    abort: new AbortController(),
+    finished: new Promise<void>((resolve) => (finish = resolve)),
+  };
+  const running = activeTurns.get(chatId) ?? new Set<ActiveTurn>();
+  activeTurns.set(chatId, running.add(turn));
+  try {
+    await runTurn(req, res, turn.abort.signal);
+  } finally {
+    running.delete(turn);
+    if (running.size === 0) activeTurns.delete(chatId);
+    finish();
+  }
+});
+
+async function runTurn(req: Request, res: Response, signal: AbortSignal): Promise<void> {
   const parsed = sendSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'bad_request' });
@@ -161,6 +216,29 @@ messagesRouter.post('/', async (req, res) => {
     .from(messages)
     .where(eq(messages.chat_id, chatId))
     .orderBy(asc(messages.created_at));
+
+  // 3b. Links earlier web calls returned. History is text only, so without
+  // these a "now verify that" follow-up has to search for every page again.
+  const priorSources = model.web_tools_enabled
+    ? selectPriorSources(
+        await db
+          .select({
+            tool_name: primary_source_consultations.tool_name,
+            sources: primary_source_consultations.sources,
+          })
+          .from(primary_source_consultations)
+          .innerJoin(messages, eq(messages.id, primary_source_consultations.message_id))
+          .where(
+            and(
+              eq(messages.chat_id, chatId),
+              isNotNull(primary_source_consultations.sources),
+              eq(primary_source_consultations.response_status, 200),
+            ),
+          )
+          .orderBy(desc(messages.created_at))
+          .limit(200),
+      )
+    : [];
 
   // 4. Persist the new user message. ID is captured so the lifecycle
   // log + final 'done' SSE event can reference it.
@@ -361,56 +439,145 @@ messagesRouter.post('/', async (req, res) => {
   let assistantText = '';
   let completed = false;
   const toolUses = new Map<string, { tool_name: string; input: unknown }>();
-  const consultations: Array<{
+  let consultations: Array<{
+    id: string;
     tool_name: string;
     url?: string;
     query?: string;
     domain?: string;
     response_status?: number;
     response_excerpt?: string;
+    sources?: WebSource[];
   }> = [];
 
-  // If the client connection drops before message_stop fires, persist
-  // whatever text we've already streamed plus a system_note explaining
-  // the abort. Without this the chat shows the user message with no
-  // reply at all (the SSE error event was sent but the client navigated
-  // away before reading it, and the assistant row was never written).
-  // The handler runs once and is no-op if the request completed
-  // normally.
-  req.on('close', async () => {
-    if (completed) return;
-    completed = true;
-    clearInterval(heartbeat);
+  // What a turn that ended early had cost by then.
+  let paidUsage: UsageSnapshot | null = null;
+  // Set once the full answer is stored, so a later failure can't store it twice.
+  let answerSaved = false;
+
+  // NaN-guard every numeric field so a row with bad rate data doesn't blow up
+  // the INSERT (numeric columns reject NaN and the whole turn would vanish,
+  // leaving a "no reply" thread).
+  const safeNum = (v: unknown, fallback = 0): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const priceUsage = (usage: UsageSnapshot): number => {
+    const cost = computeCost(
+      {
+        input_tokens: safeNum(usage.input_tokens),
+        output_tokens: safeNum(usage.output_tokens),
+        cache_creation_input_tokens: safeNum(usage.cache_creation_input_tokens),
+        cache_read_input_tokens: safeNum(usage.cache_read_input_tokens),
+        web_fetch_calls: safeNum(usage.web_fetch_calls),
+        web_search_calls: safeNum(usage.web_search_calls),
+      },
+      {
+        model_id: model.model_id,
+        display_name: model.display_name,
+        input_per_mtok: safeNum(model.input_per_mtok),
+        output_per_mtok: safeNum(model.output_per_mtok),
+        cache_write_per_mtok: safeNum(model.cache_write_per_mtok),
+        cache_read_per_mtok: safeNum(model.cache_read_per_mtok),
+        tokenizer_factor: safeNum(model.tokenizer_factor, 1),
+        web_fetch_unit_cost: safeNum(model.web_fetch_unit_cost),
+        web_search_unit_cost: safeNum(model.web_search_unit_cost),
+        is_active: model.is_active,
+        retired_at: model.retired_at?.toISOString() ?? null,
+      },
+    );
+    return Number.isFinite(cost.total_usd) ? cost.total_usd : 0;
+  };
+
+  // Phase 17 — flush consultations, marking those whose URL appears in the
+  // authorities sidecar. Never throws: the answer is already saved, and losing
+  // its audit rows must not also lose the usage event or the 'done' the page is
+  // waiting for.
+  const saveConsultations = async (
+    messageId: string,
+    authorities: ReturnType<typeof extractAuthorities>,
+  ): Promise<void> => {
+    if (consultations.length === 0) return;
+    const citedUrls = new Set(
+      authorities.flatMap((a) => (typeof a.source === 'string' ? [urlKey(a.source)] : [])),
+    );
     try {
-      await db.transaction(async (tx) => {
-        if (assistantText.length > 0) {
-          await tx.insert(messages).values({
+      await db.insert(primary_source_consultations).values(
+        consultations.map((c) => ({
+          message_id: messageId,
+          tool_name: c.tool_name,
+          url: c.url ?? null,
+          query: c.query ?? null,
+          domain: c.domain ?? null,
+          response_status: c.response_status ?? null,
+          response_excerpt: c.response_excerpt ?? null,
+          sources: c.sources ?? null,
+          cited_in_authorities: c.url ? citedUrls.has(urlKey(c.url)) : false,
+        })),
+      );
+    } catch (err) {
+      logger.error({ err, message_id: messageId }, 'failed to persist consultations');
+    }
+  };
+
+  // A turn that ended early: keep the text already shown, the pages it opened
+  // and what it cost, then say what happened.
+  const savePartial = async (stopReason: string, note: string): Promise<void> => {
+    const usage = paidUsage;
+    const usageColumns = usage ? { ...usage, cost_usd: priceUsage(usage).toFixed(6) } : null;
+    const assistantId = await db.transaction(async (tx) => {
+      let id: string | undefined;
+      if (assistantText.length > 0) {
+        const [row] = await tx
+          .insert(messages)
+          .values({
             chat_id: chatId,
             role: 'assistant',
             content: assistantText,
             model_id: modelId,
-            stop_reason: 'aborted',
+            stop_reason: stopReason,
             attached_skill_ids,
             attached_skill_versions: [],
-          });
-        }
-        await tx.insert(messages).values({
+            ...usageColumns,
+          })
+          .returning({ id: messages.id });
+        id = row?.id;
+      }
+      const [noteRow] = await tx
+        .insert(messages)
+        .values({ chat_id: chatId, role: 'system_note', content: note })
+        .returning({ id: messages.id });
+      if (usageColumns) {
+        await tx.insert(usage_events).values({
+          user_id: chat.user_id,
           chat_id: chatId,
-          role: 'system_note',
-          content:
-            assistantText.length > 0
-              ? '⚠ Connection lost mid-response — the partial answer above was saved. Re-send your question to get a complete reply.'
-              : '⚠ Connection lost before the assistant could reply. Re-send your question to retry.',
+          message_id: id ?? noteRow!.id,
+          model_id: modelId,
+          ...usageColumns,
         });
-      });
-      logger.warn(
-        { chatId, partial_chars: assistantText.length },
-        'stream aborted — partial saved',
+      }
+      return id;
+    });
+    if (assistantId) await saveConsultations(assistantId, extractAuthorities(assistantText));
+  };
+
+  // The Stop button (POST …/messages/stop) aborted this turn.
+  const finishStopped = async (): Promise<void> => {
+    completed = true;
+    try {
+      await savePartial(
+        'aborted',
+        assistantText.length > 0
+          ? '⚠ Stopped — the partial answer above was saved. Re-send your question to get a complete reply.'
+          : '⚠ Stopped before the assistant replied. Re-send your question to retry.',
       );
     } catch (err) {
-      logger.error({ err, chatId }, 'failed to persist aborted-stream partial');
+      logger.error({ err, chatId }, 'failed to persist stopped-turn partial');
     }
-  });
+    logger.info({ chat_id: chatId, partial_chars: assistantText.length }, 'stream stopped by user');
+    send('done', { user_message_id: userMsg!.id, stop_reason: 'aborted', cost: 0, usage: {} });
+    res.end();
+  };
 
   // Lifecycle log: stream start. Logging at this point captures the
   // chat / user / model + skill set so we can correlate later events
@@ -445,6 +612,8 @@ messagesRouter.post('/', async (req, res) => {
       enable_web_tools: model.web_tools_enabled,
       fetches_per_turn: Number(model.fetches_per_turn),
       searches_per_turn: Number(model.searches_per_turn),
+      prior_sources: priorSources,
+      signal,
       history: history
         .filter((h) => h.role === 'user' || h.role === 'assistant')
         .map((h) => ({ role: h.role as 'user' | 'assistant', content: h.content })),
@@ -465,43 +634,40 @@ messagesRouter.post('/', async (req, res) => {
           );
           // Phase 17 — capture for primary_source_consultations
           if (ev.tool_name === 'web_fetch') {
-            const url = (ev.input as { url?: string }).url;
-            consultations.push({
-              tool_name: 'web_fetch',
-              url,
-              domain: url ? new URL(url).hostname : undefined,
-            });
+            const url = (ev.input as { url?: string } | null)?.url;
+            consultations.push({ id: ev.id, tool_name: 'web_fetch', url, domain: hostOf(url) });
           } else if (ev.tool_name === 'web_search') {
-            const query = (ev.input as { query?: string }).query;
-            consultations.push({ tool_name: 'web_search', query });
+            const query = (ev.input as { query?: string } | null)?.query;
+            consultations.push({ id: ev.id, tool_name: 'web_search', query });
           }
           break;
         case 'tool_result': {
-          const tu = toolUses.get(ev.tool_use_id);
           send('tool_result', { id: ev.tool_use_id, status: ev.status });
-          if (tu) {
-            const last = consultations[consultations.length - 1];
-            if (last) {
-              last.response_status = ev.status === 'error' ? 500 : 200;
-              last.response_excerpt =
-                typeof ev.result === 'string'
-                  ? ev.result.slice(0, 2048)
-                  : JSON.stringify(ev.result).slice(0, 2048);
-            }
+          const call = consultations.find((c) => c.id === ev.tool_use_id);
+          if (call) {
+            call.response_status = ev.status === 'error' ? 500 : 200;
+            call.response_excerpt = ev.excerpt;
+            if (ev.sources.length > 0) call.sources = ev.sources;
           }
           break;
         }
         case 'usage':
           send('usage', ev.usage);
           break;
-        case 'message_stop': {
-          // Race protection: if req.on('close') already fired (because
-          // the client navigated away just as message_stop arrived) the
-          // partial-save path may already be running; don't double-INSERT.
-          if (completed) {
-            logger.warn({ chat_id: chatId }, 'message_stop after completed=true; skipping');
-            return;
+        case 'spent':
+          paidUsage = ev.usage;
+          break;
+        case 'retry': {
+          const gone = new Set(ev.discarded_tool_use_ids);
+          for (const id of gone) {
+            toolUses.delete(id);
+            // Ends the "Fetching…" line the page is showing for it.
+            send('tool_result', { id, status: 'error' });
           }
+          consultations = consultations.filter((c) => !gone.has(c.id));
+          break;
+        }
+        case 'message_stop': {
           completed = true;
           logger.info(
             {
@@ -513,44 +679,16 @@ messagesRouter.post('/', async (req, res) => {
             },
             'stream message_stop',
           );
-          // Persist assistant message + cost. NaN-guard every numeric
-          // field so a row with bad rate data doesn't blow up the
-          // INSERT (numeric columns reject NaN and the whole turn
-          // would vanish, leaving a "no reply" thread).
-          const safeNum = (v: unknown, fallback = 0): number => {
-            const n = Number(v);
-            return Number.isFinite(n) ? n : fallback;
-          };
-          const cost = computeCost(
-            {
-              input_tokens: safeNum(ev.usage.input_tokens),
-              output_tokens: safeNum(ev.usage.output_tokens),
-              cache_creation_input_tokens: safeNum(ev.usage.cache_creation_input_tokens),
-              cache_read_input_tokens: safeNum(ev.usage.cache_read_input_tokens),
-              web_fetch_calls: safeNum(ev.usage.web_fetch_calls),
-              web_search_calls: safeNum(ev.usage.web_search_calls),
-            },
-            {
-              model_id: model.model_id,
-              display_name: model.display_name,
-              input_per_mtok: safeNum(model.input_per_mtok),
-              output_per_mtok: safeNum(model.output_per_mtok),
-              cache_write_per_mtok: safeNum(model.cache_write_per_mtok),
-              cache_read_per_mtok: safeNum(model.cache_read_per_mtok),
-              tokenizer_factor: safeNum(model.tokenizer_factor, 1),
-              web_fetch_unit_cost: safeNum(model.web_fetch_unit_cost),
-              web_search_unit_cost: safeNum(model.web_search_unit_cost),
-              is_active: model.is_active,
-              retired_at: model.retired_at?.toISOString() ?? null,
-            },
-          );
-          const finalCost = Number.isFinite(cost.total_usd) ? cost.total_usd : 0;
+          const finalCost = priceUsage(ev.usage);
 
           // Phase 18 + 19 — extract sidecar JSON before persisting.
           const rawAuthorities = extractAuthorities(assistantText);
           const authorities = decorateVerification(
             rawAuthorities,
-            consultations.map((c) => ({ url: c.url, domain: c.domain })),
+            consultations
+              .filter((c) => c.tool_name === 'web_fetch' && c.response_status === 200)
+              // The requested address and, after a redirect, the one it landed on.
+              .flatMap((c) => [{ url: c.url }, ...(c.sources ?? [])]),
           );
           const compliance = extractCompliance(assistantText);
           // TP-8a — plan-mode doc citations, marked grounded when the
@@ -589,24 +727,9 @@ messagesRouter.post('/', async (req, res) => {
               clarification: (clarification ?? null) as Record<string, unknown> | null,
             })
             .returning({ id: messages.id });
+          answerSaved = true;
 
-          // Phase 17 — flush consultations, marking those whose URL appears
-          // in the authorities sidecar.
-          if (assistantMsg && consultations.length > 0) {
-            const citedUrls = new Set(authorities.map((a) => a.source).filter(Boolean));
-            await db.insert(primary_source_consultations).values(
-              consultations.map((c) => ({
-                message_id: assistantMsg.id,
-                tool_name: c.tool_name,
-                url: c.url ?? null,
-                query: c.query ?? null,
-                domain: c.domain ?? null,
-                response_status: c.response_status ?? null,
-                response_excerpt: c.response_excerpt ?? null,
-                cited_in_authorities: c.url ? citedUrls.has(c.url) : false,
-              })),
-            );
-          }
+          if (assistantMsg) await saveConsultations(assistantMsg.id, authorities);
 
           // Phase 24 — usage_events
           if (assistantMsg) {
@@ -623,6 +746,14 @@ messagesRouter.post('/', async (req, res) => {
               web_search_calls: ev.usage.web_search_calls,
               cost_usd: finalCost.toFixed(6),
             });
+          }
+
+          // An answer that stopped early looks finished unless we say so.
+          const note = stopReasonNote(ev.stop_reason);
+          if (note) {
+            await db
+              .insert(messages)
+              .values({ chat_id: chatId, role: 'system_note', content: note });
           }
 
           // Phase 13 — auto-title the chat once we've had the first
@@ -652,34 +783,21 @@ messagesRouter.post('/', async (req, res) => {
     // SDK iterator quirk on certain tool_use sequences). Without this
     // branch the assistant row never gets persisted, the SSE 'done'
     // event never fires, and the client UI hangs on "Drafting answer".
-    if (!completed) {
+    if (!completed && signal.aborted) {
+      await finishStopped();
+    } else if (!completed) {
       completed = true;
       logger.warn(
         { chat_id: chatId, partial_chars: assistantText.length },
         'stream ended without message_stop — persisting partial',
       );
       try {
-        await db.transaction(async (tx) => {
-          if (assistantText.length > 0) {
-            await tx.insert(messages).values({
-              chat_id: chatId,
-              role: 'assistant',
-              content: assistantText,
-              model_id: modelId,
-              stop_reason: 'incomplete',
-              attached_skill_ids,
-              attached_skill_versions: [],
-            });
-          }
-          await tx.insert(messages).values({
-            chat_id: chatId,
-            role: 'system_note',
-            content:
-              assistantText.length > 0
-                ? '⚠ Stream ended without a final stop signal — the partial answer above was saved. Re-send your question to get a complete reply.'
-                : '⚠ The assistant stream ended before any text was produced. Re-send your question to retry.',
-          });
-        });
+        await savePartial(
+          'incomplete',
+          assistantText.length > 0
+            ? '⚠ Stream ended without a final stop signal — the partial answer above was saved. Re-send your question to get a complete reply.'
+            : '⚠ The assistant stream ended before any text was produced. Re-send your question to retry.',
+        );
       } catch (writeErr) {
         logger.error({ err: writeErr, chatId }, 'failed to persist incomplete-stream partial');
       }
@@ -695,12 +813,18 @@ messagesRouter.post('/', async (req, res) => {
       res.end();
     }
   } catch (err) {
-    // Mark completed so the req.on('close') handler doesn't ALSO try to
-    // persist a partial — the streamChat error path already wrote (or
-    // will write) the user-facing error event, and the user will see
-    // the assistant block missing from the chat history. Also write a
-    // system_note so the failure surfaces in the chat instead of being
-    // silently dropped on next refetch.
+    if (answerSaved) {
+      // The answer is stored and on the page; only bookkeeping after it failed
+      // (usage row, title job). Saving a "partial" now would show it twice.
+      logger.error({ err, chatId }, 'post-answer bookkeeping failed');
+      send('done', { user_message_id: userMsg!.id, cost: 0, usage: {} });
+      res.end();
+      return;
+    }
+    if (signal.aborted) {
+      await finishStopped();
+      return;
+    }
     completed = true;
     // The raw upstream payload goes to the log only; the transcript gets a
     // plain-language cause and, when re-sending can help, the wording the
@@ -711,19 +835,16 @@ messagesRouter.post('/', async (req, res) => {
       'streamChat failed',
     );
     const note = streamErrorNote(info);
-    send('error', { error: note, kind: info.kind, retryable: info.retryable });
+    // Save first: the page refetches the chat as soon as it hears of the error.
     try {
-      await db.insert(messages).values({
-        chat_id: chatId,
-        role: 'system_note',
-        content: note,
-      });
+      await savePartial('incomplete', note);
     } catch (writeErr) {
       logger.error({ err: writeErr, chatId }, 'failed to persist stream-error system_note');
     }
+    send('error', { error: note, kind: info.kind, retryable: info.retryable });
     res.end();
   }
-});
+}
 
 // ── PDF export ────────────────────────────────────────────────────────────
 // GET /api/chats/:id/messages/:messageId/pdf

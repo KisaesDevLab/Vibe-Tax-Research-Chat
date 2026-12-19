@@ -15,6 +15,7 @@
 // In every case we look for either a top-level array of authority objects
 // or an `authorities` array nested inside a top-level object.
 import type { Authority } from '@vibe/shared';
+import { urlKey } from '../anthropic/web-results.js';
 import { logger } from '../logger.js';
 
 // Tagged fences (cases 1 + 2). Closing fence is optional so a partial
@@ -77,15 +78,16 @@ export function extractAuthorities(text: string): Authority[] {
 }
 
 // Cross-reference sidecar entries against primary_source_consultations rows for
-// this message to compute the verification chip state.
+// this message to compute the verification chip state. Pass only successful
+// fetches: a search hit or a failed fetch does not verify anything.
 export function decorateVerification(
   authorities: Authority[],
   consultations: Array<{ url?: string | null; domain?: string | null }>,
 ): Authority[] {
   const fetched = new Set<string>();
-  for (const c of consultations) if (c.url) fetched.add(c.url);
+  for (const c of consultations) if (c.url) fetched.add(urlKey(c.url));
   return authorities.map((a) => ({
     ...a,
-    verified_this_turn: a.source ? fetched.has(a.source) : false,
+    verified_this_turn: typeof a.source === 'string' && fetched.has(urlKey(a.source)),
   }));
 }

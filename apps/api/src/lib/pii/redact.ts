@@ -26,3 +26,24 @@ export function applyRedactions(texts: string[], accepted: PiiHit[]): string[] {
     return out;
   });
 }
+
+/**
+ * Masks repeats of already accepted values in `texts[from..]`. A search query
+ * tends to carry the bare number without the "EIN" or "SSN" label detection
+ * needs, so accepting the hit in the message has to cover it there too.
+ */
+export function maskRepeats(texts: string[], accepted: PiiHit[], from: number): string[] {
+  return texts.map((text, i) => {
+    if (i < from) return text;
+    let out = text;
+    for (const hit of accepted) {
+      // The same number may be written with or without separators, or encoded
+      // in a URL, so match on its digits. (?<!\d) and (?!\d) keep it from
+      // matching inside a longer number.
+      const digits = hit.match.replace(/\D/g, '').split('');
+      const pattern = `(?<!\\d)${digits.join('(?:[-\\s.+]|%20|%2D)?')}(?!\\d)`;
+      out = out.replace(new RegExp(pattern, 'gi'), PLACEHOLDER[hit.kind]);
+    }
+    return out;
+  });
+}

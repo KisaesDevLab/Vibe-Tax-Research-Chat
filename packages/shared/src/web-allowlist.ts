@@ -612,3 +612,7 @@ export const DEFAULT_WEB_BUDGET = {
   fetches_per_turn: 12,
   searches_per_turn: 10,
 } as const;
+
+// Ceiling for an admin-set budget (either tool). Guards against a typo turning
+// into an unbounded bill; enforced by the models PATCH route and the settings UI.
+export const MAX_WEB_BUDGET_PER_TURN = 100;

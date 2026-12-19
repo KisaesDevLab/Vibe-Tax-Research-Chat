@@ -70,18 +70,20 @@ alone.
 
 ## Audit trail
 
-Every `tool_use` and `tool_result` block in the stream is observed by the chat handler and
-persisted to `primary_source_consultations`:
+Every `server_tool_use` block for a web tool, and its `web_search_tool_result` /
+`web_fetch_tool_result`, is observed by the chat handler and persisted to
+`primary_source_consultations`:
 
-| Column                 | Captured                                                  |
-| ---------------------- | --------------------------------------------------------- |
-| `tool_name`            | `web_fetch` / `web_search` / `mcp:<name>` (v1.5)          |
-| `url` / `query`        | Whichever the tool input contained                        |
-| `domain`               | Hostname of the URL (for grouping in admin UI)            |
-| `fetched_at`           | Timestamp of the `tool_use` event                         |
-| `response_status`      | 200 / 5xx based on `is_error` flag in `tool_result`       |
-| `response_excerpt`     | First 2 KB of the response (for citation cross-reference) |
-| `cited_in_authorities` | Set true after Phase 18 cross-references the sidecar      |
+| Column                 | Captured                                             |
+| ---------------------- | ---------------------------------------------------- |
+| `tool_name`            | `web_fetch` / `web_search` / `mcp:<name>` (v1.5)     |
+| `url` / `query`        | Whichever the tool input contained                   |
+| `domain`               | Hostname of the URL (for grouping in admin UI)       |
+| `fetched_at`           | Timestamp of the `tool_use` event                    |
+| `response_status`      | 200, or 500 when the result carried an `error_code`  |
+| `response_excerpt`     | First 2 KB of the response, or the `error_code`      |
+| `sources`              | Links returned, offered again on follow-up turns     |
+| `cited_in_authorities` | Set true after Phase 18 cross-references the sidecar |
 
 Admin sees consultations per chat at `/admin/usage` (filterable). Per-firm SQL example:
 

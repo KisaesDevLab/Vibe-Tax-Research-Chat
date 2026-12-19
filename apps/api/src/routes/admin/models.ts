@@ -13,6 +13,7 @@ import { logger } from '../../lib/logger.js';
 import { env } from '../../config/env.js';
 import { getSetting } from '../../lib/settings-store.js';
 import { SETTING_KEYS } from '@vibe/db/schema';
+import { MAX_WEB_BUDGET_PER_TURN } from '@vibe/shared';
 import {
   discoverAnthropicModels,
   type DiscoveredModel,
@@ -37,8 +38,8 @@ const patchSchema = z.object({
   web_fetch_unit_cost: z.number().nonnegative().optional(),
   web_search_unit_cost: z.number().nonnegative().optional(),
   web_tools_enabled: z.boolean().optional(),
-  fetches_per_turn: z.number().int().nonnegative().optional(),
-  searches_per_turn: z.number().int().nonnegative().optional(),
+  fetches_per_turn: z.number().int().nonnegative().max(MAX_WEB_BUDGET_PER_TURN).optional(),
+  searches_per_turn: z.number().int().nonnegative().max(MAX_WEB_BUDGET_PER_TURN).optional(),
   is_active: z.boolean().optional(),
   notes: z.string().nullable().optional(),
 });
@@ -221,7 +222,7 @@ export function mergeDiscoveryWithPricing(
         cache_write_per_mtok: 0,
         cache_read_per_mtok: 0,
         tokenizer_factor: 1,
-        web_fetch_unit_cost: 0.01,
+        web_fetch_unit_cost: 0,
         web_search_unit_cost: 0.01,
         is_active: false,
         notes:
@@ -391,7 +392,6 @@ adminModelsRouter.post('/refresh', async (_req, res) => {
       'cache_write_per_mtok',
       'cache_read_per_mtok',
       'tokenizer_factor',
-      'web_fetch_unit_cost',
       'web_search_unit_cost',
     ];
     for (const f of compare) {
@@ -409,7 +409,9 @@ adminModelsRouter.post('/refresh', async (_req, res) => {
       const after: ManifestEntry = {
         ...m,
         tokenizer_factor: m.tokenizer_factor ?? Number(cur.tokenizer_factor),
-        web_fetch_unit_cost: m.web_fetch_unit_cost ?? Number(cur.web_fetch_unit_cost),
+        // Anthropic has no per-fetch charge. Manifests written before that was
+        // corrected still say 0.01, so the row keeps its own value.
+        web_fetch_unit_cost: Number(cur.web_fetch_unit_cost),
         web_search_unit_cost: m.web_search_unit_cost ?? Number(cur.web_search_unit_cost),
         notes: m.pricing_only ? (cur.notes ?? undefined) : m.notes,
       };
@@ -497,7 +499,9 @@ adminModelsRouter.post('/refresh/apply', async (req, res) => {
         cache_write_per_mtok: m.cache_write_per_mtok.toString(),
         cache_read_per_mtok: m.cache_read_per_mtok.toString(),
         tokenizer_factor: (m.tokenizer_factor ?? 1).toString(),
-        web_fetch_unit_cost: (m.web_fetch_unit_cost ?? 0.01).toString(),
+        // Never from the manifest: there is no per-fetch charge, and older
+        // manifests still say 0.01.
+        web_fetch_unit_cost: '0',
         web_search_unit_cost: (m.web_search_unit_cost ?? 0.01).toString(),
         is_active: m.pricing_unknown ? false : (m.is_active ?? true),
         notes: m.notes ?? null,
@@ -516,7 +520,6 @@ adminModelsRouter.post('/refresh/apply', async (req, res) => {
         cache_write_per_mtok: m.cache_write_per_mtok.toString(),
         cache_read_per_mtok: m.cache_read_per_mtok.toString(),
         tokenizer_factor: (m.tokenizer_factor ?? 1).toString(),
-        web_fetch_unit_cost: (m.web_fetch_unit_cost ?? 0.01).toString(),
         web_search_unit_cost: (m.web_search_unit_cost ?? 0.01).toString(),
         notes: m.notes ?? null,
         updated_at: new Date(),

@@ -2,7 +2,7 @@
 // checklist item "archive PII detect-pass exercised".
 import { describe, it, expect } from 'vitest';
 import { detectPii } from './detect.js';
-import { applyRedactions } from './redact.js';
+import { applyRedactions, maskRepeats } from './redact.js';
 
 describe('detectPii', () => {
   it('finds dashed SSNs anywhere', () => {
@@ -62,5 +62,27 @@ describe('applyRedactions', () => {
     const hits = detectPii(texts);
     const out = applyRedactions(texts, [hits[0]!]);
     expect(out[0]).toBe('SSN [REDACTED-SSN] then SSN 444-55-6666.');
+  });
+});
+
+describe('maskRepeats', () => {
+  it('masks an accepted value where it recurs without its label', () => {
+    const texts = ['Their EIN is 12-3456789.', '12-3456789 exempt status', 'id=123456789'];
+    const hits = detectPii(texts);
+    expect(hits).toHaveLength(1);
+    expect(maskRepeats(applyRedactions(texts, hits), hits, 1).slice(1)).toEqual([
+      '[REDACTED-EIN] exempt status',
+      'id=[REDACTED-EIN]',
+    ]);
+    expect(maskRepeats(texts, [], 1)).toEqual(texts);
+  });
+
+  it('masks a dashed repeat of an undashed value, but not a longer number', () => {
+    const texts = ['EIN 123456789', '12-3456789 status', 'q=12%2D3456789', '9123456789'];
+    expect(maskRepeats(texts, detectPii(texts.slice(0, 1)), 1).slice(1)).toEqual([
+      '[REDACTED-EIN] status',
+      'q=[REDACTED-EIN]',
+      '9123456789',
+    ]);
   });
 });

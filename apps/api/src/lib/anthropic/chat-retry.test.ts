@@ -108,7 +108,7 @@ describe('streamChat — transient upstream failures', () => {
     expect(error?.message).toContain('overloaded_error');
     expect(streamCalls).toHaveBeenCalledTimes(1);
     // One delta, not two: a second attempt would have duplicated the text.
-    expect(out.map((e) => e.type)).toEqual(['text_delta']);
+    expect(out.map((e) => e.type)).toEqual(['text_delta', 'spent']);
   });
 
   it('does not retry a failure that another attempt cannot fix', async () => {
