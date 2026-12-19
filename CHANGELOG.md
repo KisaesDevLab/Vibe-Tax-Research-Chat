@@ -21,6 +21,53 @@
   authorities cross-referenced against `primary_source_consultations` for ✓/✗ chips.
 - 46 tests across 4 packages, all green; full typecheck clean; web bundle builds.
 
+## [0.12.0] - 2026-12-19
+
+### Added
+
+- Admin → Settings → Web research budget: the searches and page fetches a model may make in
+  one turn can be set per model, up to 100 (PR #15).
+- The Stop button cancels the turn on the server (`POST /api/chats/:id/messages/stop`); the
+  text, pages and cost so far are kept (PR #15).
+
+### Changed
+
+- **The `viewer` role is read-only.** Every change to chats, clients, archives and plans
+  answers `403 read_only_role` for a viewer; strategy suggestions still load. The web app does
+  not hide the controls yet (PR #16, #17).
+- Client documents are masked for phone numbers, email addresses, labelled birth dates,
+  addresses and the client's known names as well as identifiers. A masked address keeps its
+  state. Documents ingested earlier keep their old text until re-ingested. Masking is pattern
+  based and best-effort: a name that is not on the client record passes through, and prompts
+  no longer call the text free of personal data (PR #16, #17).
+- Archiving masks every detected identifier unless the reviewer keeps it (PR #16).
+- Page fetches are priced at 0 and searches are counted (migration 0025) (PR #15).
+
+### Fixed
+
+- Web research: searches and fetches were not counted, pages were not recorded, citations
+  never showed as verified and failed fetches were silent. A turn Anthropic pauses is now
+  resumed, and links from earlier answers can be opened in a follow-up (PR #15).
+- A turn that fails, is cut short or is stopped keeps its text, pages and cost (PR #15).
+- A background tab is no longer signed out by a passing network error (PR #17).
+
+### Security
+
+- Logs no longer hold chat titles, file names, email addresses, request bodies, browser error
+  text or database row data (PR #16).
+- The question is masked for identifiers and known client names before it is sent to the
+  embeddings service, inside both retrieval functions, and embeddings obey the kill switch.
+  A surname on its own in a typed question is not masked (PR #16, #17).
+- A deliverable and its public link are reachable only through its own plan (PR #16).
+- Disabling, deleting or re-roling a user ends their sessions at once (PR #16).
+- The web app forgets what it loaded when a session ends and never loads an image from an
+  answer; nginx restricts images and outbound calls to this site; `/api` responses are
+  `no-store` (PR #16).
+- The first-run restore status answers only for a restore that page started, and never
+  returns database tool output (PR #16, #17).
+- Deleting a chat removes its files; leftover backup dumps are removed at startup (PR #16).
+- Search queries stored in an archive are masked for identifiers (PR #15).
+
 ## [0.11.5] - 2026-12-07
 
 ### Changed
