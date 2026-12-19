@@ -16,7 +16,7 @@ import {
   research_archives,
   type Chat,
 } from '@vibe/db/schema';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireWriter } from '../middleware/auth.js';
 import { requirePlanning } from '../middleware/planning-flag.js';
 import { audit } from '../lib/audit.js';
 import { logger } from '../lib/logger.js';
@@ -94,7 +94,8 @@ interface FreezeOpts {
   title: string;
   topicTags: string[];
   note: string | null;
-  acceptedRedactionIds: string[];
+  /** Hits to mask; `null` masks every hit (a caller that showed nobody the list). */
+  acceptedRedactionIds: string[] | null;
   planId: string | null;
   strategyId: string | null;
   actorUserId: string;
@@ -104,13 +105,19 @@ interface FreezeOpts {
 async function freezeArchive(opts: FreezeOpts) {
   const source = await loadSnapshotSource(opts.chat);
   const hits = detectPii(source.piiTexts);
-  const accepted = hits.filter((h) => opts.acceptedRedactionIds.includes(h.id));
-  const redactedTexts = maskRepeats(
-    applyRedactions(source.piiTexts, accepted),
-    accepted,
-    source.messageTexts.length,
-  );
-  const snapshot = source.buildSnapshot(redactedTexts);
+  const ids = opts.acceptedRedactionIds;
+  const accepted = ids ? hits.filter((h) => ids.includes(h.id)) : hits;
+  // An accepted value is masked everywhere it is frozen, labelled or not: later
+  // messages, search queries, the titles, the tags, the note, and the citation
+  // and compliance records.
+  const redactedTexts = maskRepeats(applyRedactions(source.piiTexts, accepted), accepted, 0);
+  // Only the accepted values: these fields are not in the list a reviewer is
+  // shown, so nothing is masked there that the reviewer did not agree to.
+  const mask = (text: string) => maskRepeats([text], accepted, 0)[0] ?? text;
+  const snapshot = source.buildSnapshot(redactedTexts, mask);
+  const title = mask(opts.title);
+  const topicTags = opts.topicTags.map(mask);
+  const note = opts.note === null ? null : mask(opts.note);
   const snapshotText = snapshotToText(snapshot);
   const sha256 = sha256Canonical(snapshot);
 
@@ -132,9 +139,9 @@ async function freezeArchive(opts: FreezeOpts) {
         client_id: opts.clientId,
         firm_archive: opts.clientId === null,
         source_session_id: opts.chat.id,
-        title: opts.title,
-        topic_tags: opts.topicTags,
-        note: opts.note,
+        title,
+        topic_tags: topicTags,
+        note,
         snapshot,
         snapshot_text: snapshotText,
         sha256,
@@ -217,7 +224,9 @@ const archiveSchema = z
     title: z.string().min(1).max(200),
     topic_tags: z.array(z.string().min(1).max(40)).max(6).default([]),
     note: z.string().max(2000).nullable().optional(),
-    accepted_redaction_ids: z.array(z.string()).default([]),
+    // Left out, every detected identifier is masked: only a caller that showed
+    // someone the list can choose to keep one.
+    accepted_redaction_ids: z.array(z.string()).optional(),
     plan_id: z.string().uuid().nullable().optional(),
     strategy_id: z.string().max(100).nullable().optional(),
   })
@@ -268,7 +277,7 @@ chatArchiveRouter.post('/', async (req, res) => {
     title: parsed.data.title,
     topicTags: parsed.data.topic_tags,
     note: parsed.data.note ?? null,
-    acceptedRedactionIds: parsed.data.accepted_redaction_ids,
+    acceptedRedactionIds: parsed.data.accepted_redaction_ids ?? null,
     planId: parsed.data.plan_id ?? null,
     strategyId: parsed.data.strategy_id ?? null,
     actorUserId: req.auth!.user_id,
@@ -279,7 +288,7 @@ chatArchiveRouter.post('/', async (req, res) => {
 
 // ── /api/archives ────────────────────────────────────────────────────────
 export const archivesRouter = Router();
-archivesRouter.use(requireAuth, requirePlanning);
+archivesRouter.use(requireAuth, requireWriter, requirePlanning);
 
 // List: firm archive or by client (client tab uses /api/archives?client_id=…
 // with optional q= full-text search over the post-redaction snapshot).

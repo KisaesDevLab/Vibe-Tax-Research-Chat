@@ -66,7 +66,7 @@ export function extractCompliance(text: string): ComplianceCheck | undefined {
   if (bare) {
     const out = tryParse(bare[1]!);
     if (out) return out;
-    logger.warn({ snippet: bare[1]!.slice(0, 200) }, 'compliance bare-JSON parse failed');
+    logger.warn({ chars: bare[1]!.length }, 'compliance bare-JSON parse failed');
   }
 
   return undefined;

@@ -15,6 +15,13 @@
 //   - Signed deliverable links carry a bearer-capability token in the PATH
 //     (/api/dl/:token); the DB stores only sha256(token), so the log must
 //     not undo that.
+//
+// Client data that reaches a log, and what removes each:
+//   - Content-Disposition names the file being served (a client document's
+//     upload name, an archive's title): the name is dropped.
+//   - Errors: body-parser attaches the raw request body, Postgres the failing
+//     row (`detail`, `where`) and, with DB_DEBUG, every bound parameter.
+//     scrubErr drops those properties from every logged error.
 
 export const REDACTED = '[REDACTED]';
 
@@ -73,6 +80,26 @@ export function scrubUrl(url: string): string {
 
 type Headers = Record<string, unknown>;
 
+/** Properties of a serialized error that can hold request or row data. */
+const ERR_DATA_KEYS = ['body', 'detail', 'where', 'parameters', 'query', 'args', 'internalQuery'];
+
+/** For pino's wrapErrorSerializer: the serialized error without its data. */
+export function scrubErr<T>(err: T): T {
+  if (!err || typeof err !== 'object') return err;
+  const out = { ...(err as Record<string, unknown>) };
+  for (const key of ERR_DATA_KEYS) delete out[key];
+  return out as T;
+}
+
+function scrubDisposition(headers: Headers | undefined): Headers | undefined {
+  const value = headers?.['content-disposition'];
+  if (!headers || typeof value !== 'string') return headers;
+  return {
+    ...headers,
+    'content-disposition': value.replace(/filename\*?=.*$/is, `filename=${REDACTED}`),
+  };
+}
+
 function scrubHeader(headers: Headers | undefined, name: string): Headers | undefined {
   if (!headers || typeof headers[name] !== 'string') return headers;
   return { ...headers, [name]: scrubUrl(headers[name] as string) };
@@ -98,7 +125,8 @@ export const requestLogSerializers = {
   },
   res(res: Record<string, unknown>) {
     const out: Record<string, unknown> = { ...res };
-    out.headers = scrubHeader(out.headers as Headers | undefined, 'location');
+    out.headers = scrubDisposition(scrubHeader(out.headers as Headers | undefined, 'location'));
     return out;
   },
+  err: scrubErr,
 };

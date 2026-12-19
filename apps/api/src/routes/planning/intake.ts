@@ -185,7 +185,8 @@ intakeRouter.post('/document', upload.single('file'), async (req, res) => {
     metadata: { client_id: plan.client_id, plan_id: plan.id, filename, sha256 },
     ip: req.ip,
   });
-  const { fact_candidates: _fc, ...docRest } = row!;
+  // storage_ref is a path on the server: not for the browser.
+  const { fact_candidates: _fc, storage_ref: _ref, ...docRest } = row!;
   res.status(201).json({
     document: { ...docRest, pending_candidate_count: 0 },
     intake,

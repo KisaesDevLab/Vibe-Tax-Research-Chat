@@ -13,7 +13,9 @@ export interface SnapshotSource {
   chat: Chat;
   messageTexts: string[]; // one entry per transcript message, pre-redaction
   piiTexts: string[]; // messageTexts, then [query, url] per consultation
-  buildSnapshot: (texts: string[]) => ArchiveSnapshot;
+  /** `mask` goes over everything else frozen as text: the chat title and the
+   *  citation and compliance records. */
+  buildSnapshot: (texts: string[], mask?: (text: string) => string) => ArchiveSnapshot;
 }
 
 export async function loadSnapshotSource(chat: Chat): Promise<SnapshotSource> {
@@ -47,10 +49,13 @@ export async function loadSnapshotSource(chat: Chat): Promise<SnapshotSource> {
   const messageTexts = msgs.map((m) => m.content);
   const piiTexts = [...messageTexts, ...consultations.flatMap((c) => [c.query ?? '', c.url ?? ''])];
 
-  const buildSnapshot = (texts: string[]): ArchiveSnapshot => ({
+  const buildSnapshot = (
+    texts: string[],
+    mask: (text: string) => string = (t) => t,
+  ): ArchiveSnapshot => ({
     chat: {
       id: chat.id,
-      title: chat.title,
+      title: mask(chat.title),
       created_at: chat.created_at.toISOString(),
       updated_at: chat.updated_at.toISOString(),
     },
@@ -58,8 +63,8 @@ export async function loadSnapshotSource(chat: Chat): Promise<SnapshotSource> {
       role: m.role,
       content: texts[i] ?? m.content,
       created_at: m.created_at.toISOString(),
-      authorities: m.authorities ?? undefined,
-      compliance_check: m.compliance_check ?? undefined,
+      authorities: mapStrings(m.authorities ?? undefined, mask),
+      compliance_check: mapStrings(m.compliance_check ?? undefined, mask),
     })),
     consultations: consultations.map((c, i) => ({
       tool_name: c.tool_name,
@@ -73,6 +78,16 @@ export async function loadSnapshotSource(chat: Chat): Promise<SnapshotSource> {
   });
 
   return { chat, messageTexts, piiTexts, buildSnapshot };
+}
+
+/** Every string inside a JSON value, passed through `fn`. */
+function mapStrings<T>(value: T, fn: (text: string) => string): T {
+  if (typeof value === 'string') return fn(value) as T;
+  if (Array.isArray(value)) return value.map((v) => mapStrings(v, fn)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapStrings(v, fn)])) as T;
+  }
+  return value;
 }
 
 // Plain-text projection of a snapshot for FTS. Includes titles and

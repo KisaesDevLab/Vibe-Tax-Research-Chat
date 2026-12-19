@@ -8,7 +8,7 @@ import express from 'express';
 import request from 'supertest';
 import pino from 'pino';
 import pinoHttp from 'pino-http';
-import { LOG_REDACT, requestLogSerializers, scrubUrl } from './request-log.js';
+import { LOG_REDACT, requestLogSerializers, scrubUrl, scrubErr } from './request-log.js';
 
 const SECRETS = {
   bearer: 'bearer-6b1f0c2e9d',
@@ -106,5 +106,33 @@ describe('scrubUrl', () => {
     );
     expect(scrubUrl('/x?eyJhbGciOiJIUzI1NiJ9.payload.sig')).toBe('/x?[REDACTED]');
     expect(scrubUrl('/api/dl/abc?x=1')).toBe('/api/dl/[REDACTED]?x=[REDACTED]');
+  });
+});
+
+describe('client data in errors and file names', () => {
+  it('drops the properties of an error that hold request or row data', () => {
+    const logged = scrubErr({
+      type: 'PostgresError',
+      message: 'duplicate key value violates unique constraint "users_email_key"',
+      code: '23505',
+      detail: 'Key (email)=(someone@example.com) already exists.',
+      where: 'COPY messages, line 3: "client text"',
+      parameters: ['client text'],
+      query: 'insert into messages',
+      body: '{"content":"client text"}',
+    }) as Record<string, unknown>;
+    expect(JSON.stringify(logged)).not.toMatch(/client text|someone@example/);
+    expect(logged).toMatchObject({ code: '23505', type: 'PostgresError' });
+  });
+
+  it('drops the served file name from the response log', () => {
+    const out = requestLogSerializers.res({
+      statusCode: 200,
+      headers: { 'content-disposition': 'inline; filename="Smith_John_2023_1040.pdf"' },
+    });
+    expect(JSON.stringify(out)).not.toContain('Smith');
+    expect((out.headers as Record<string, string>)['content-disposition']).toBe(
+      'inline; filename=[REDACTED]',
+    );
   });
 });

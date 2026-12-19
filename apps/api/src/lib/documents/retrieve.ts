@@ -102,7 +102,8 @@ export function formatDocExcerptsForPrompt(excerpts: DocExcerpt[]): string {
   const lines = ['', '<client_document_excerpts>'];
   lines.push(
     "The following excerpts come from THIS CLIENT's uploaded source documents (tax returns " +
-      'etc.; PII redacted). When a claim rests on one of them, cite it inline as ' +
+      "etc.). Identifiers, contact details and the client's known names are masked; other " +
+      'personal details may remain. When a claim rests on one of them, cite it inline as ' +
       '[Doc: <filename>, p.<N>] and record it in the doc_citations sidecar with the ' +
       'document_id and page from the excerpt tag.',
   );

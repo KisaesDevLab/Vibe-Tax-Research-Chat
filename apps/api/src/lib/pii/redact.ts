@@ -1,13 +1,24 @@
 // TP-11 — applies accepted PII hits to the message texts before the
 // snapshot freezes. Replacements happen end-to-start per message so the
 // recorded offsets stay valid while editing.
-import type { PiiHit, PiiKind } from './detect.js';
+import { detectPii, type DetectOptions, type PiiHit, type PiiKind } from './detect.js';
 
 const PLACEHOLDER: Record<PiiKind, string> = {
   ssn: '[REDACTED-SSN]',
   ein: '[REDACTED-EIN]',
   account: '[REDACTED-ACCOUNT]',
+  phone: '[REDACTED-PHONE]',
+  email: '[REDACTED-EMAIL]',
+  dob: '[REDACTED-DOB]',
+  address: '[REDACTED-ADDRESS]',
+  name: '[REDACTED-NAME]',
 };
+
+/** One text with everything detection finds masked: for text nobody reviews. */
+export function maskAll(text: string, options: DetectOptions = {}): string {
+  if (!text) return text;
+  return applyRedactions([text], detectPii([text], options))[0] ?? text;
+}
 
 export function applyRedactions(texts: string[], accepted: PiiHit[]): string[] {
   const byMessage = new Map<number, PiiHit[]>();
@@ -41,7 +52,12 @@ export function maskRepeats(texts: string[], accepted: PiiHit[], from: number): 
       // in a URL, so match on its digits. (?<!\d) and (?!\d) keep it from
       // matching inside a longer number.
       const digits = hit.match.replace(/\D/g, '').split('');
-      const pattern = `(?<!\\d)${digits.join('(?:[-\\s.+]|%20|%2D)?')}(?!\\d)`;
+      // Kinds that are not numbers (a name, an email) repeat as written.
+      const numeric = ['ssn', 'ein', 'account', 'phone'].includes(hit.kind) && digits.length >= 4;
+      const pattern = numeric
+        ? `(?<!\\d)${digits.join('(?:[-\\s.+]|%20|%2D)?')}(?!\\d)`
+        : hit.match.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (!pattern) continue;
       out = out.replace(new RegExp(pattern, 'gi'), PLACEHOLDER[hit.kind]);
     }
     return out;

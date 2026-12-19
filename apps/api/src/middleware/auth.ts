@@ -100,6 +100,19 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   next();
 }
 
+/**
+ * The `viewer` role reads and never changes anything: no edits, uploads,
+ * deletes, public links, or chat turns billed to the firm's key. Goes after
+ * requireAuth on every router that holds client or chat data.
+ */
+export function requireWriter(req: Request, res: Response, next: NextFunction): void {
+  if (req.auth?.role === 'viewer' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+    res.status(403).json({ error: 'read_only_role' });
+    return;
+  }
+  next();
+}
+
 export function requireRole(...roles: Role[]) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!req.auth) {

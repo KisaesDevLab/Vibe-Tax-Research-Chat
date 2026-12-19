@@ -50,7 +50,8 @@ function clientId(req: { params: Record<string, string | undefined> }): string {
 }
 
 function toDto(doc: typeof client_documents.$inferSelect) {
-  const { fact_candidates, profile_candidates, ...rest } = doc;
+  // storage_ref is a path on the server: not for the browser.
+  const { fact_candidates, profile_candidates, storage_ref: _storage_ref, ...rest } = doc;
   return {
     ...rest,
     pending_candidate_count: (fact_candidates ?? []).filter((c) => c.status === 'pending').length,
@@ -187,7 +188,7 @@ clientDocumentsRouter.get('/:docId', async (req, res) => {
     res.status(404).json({ error: 'not_found' });
     return;
   }
-  res.json({ document: doc });
+  res.json({ document: toDto(doc) });
 });
 
 // Streams the stored PDF for provenance click-through ("open the source at

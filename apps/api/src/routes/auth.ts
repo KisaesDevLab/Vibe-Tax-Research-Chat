@@ -409,7 +409,7 @@ authRouter.post('/forgot-password', forgotPasswordLimiter, async (req, res) => {
       // Email transport not configured — log it loudly so the admin can
       // find out via /admin/queues or logs, but don't leak that to the
       // requester. The user will simply never receive an email.
-      logger.warn({ email }, 'forgot-password requested but email not configured');
+      logger.warn({ user_id: user.id }, 'forgot-password requested but email not configured');
     } else {
       const token = crypto.randomBytes(RESET_TOKEN_BYTES).toString('base64url');
       const tokenHash = hashToken(token);
@@ -420,13 +420,18 @@ authRouter.post('/forgot-password', forgotPasswordLimiter, async (req, res) => {
         expires_at: expiresAt,
         created_via: 'self_service',
       });
-      await notificationsEmailQueue.add('password-reset', {
-        kind: 'password-reset',
-        user_id: user.id,
-        email: user.email,
-        token,
-        expires_at: expiresAt.toISOString(),
-      });
+      await notificationsEmailQueue.add(
+        'password-reset',
+        {
+          kind: 'password-reset',
+          user_id: user.id,
+          email: user.email,
+          token,
+          expires_at: expiresAt.toISOString(),
+        },
+        // The payload holds the token in clear: keep it no longer than needed.
+        { removeOnComplete: true, removeOnFail: { age: 3600 } },
+      );
     }
   }
   res.json({ ok: true });

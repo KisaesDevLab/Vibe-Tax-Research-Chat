@@ -30,6 +30,18 @@ const ActiveClientContext = createContext<ActiveClientContextValue>({
 
 const storageKey = (userId: string) => `vibe.active-client.${userId}`;
 
+/** Sign-out: no client's name stays in the tab's storage. */
+export function clearActiveClients(): void {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith('vibe.active-client.')) sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Storage unavailable: nothing was stored either.
+  }
+}
+
 function readStored(userId: string | undefined): ActiveClient | null {
   if (!userId) return null;
   try {

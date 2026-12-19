@@ -127,7 +127,7 @@ export async function runSeed(): Promise<void> {
         is_active: true,
       })
       .onConflictDoNothing({ target: users.email });
-    console.log(`Seeded admin user ${email}.`);
+    console.log('Seeded admin user.');
   } else {
     console.warn('SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD not set — skipping admin seed.');
   }

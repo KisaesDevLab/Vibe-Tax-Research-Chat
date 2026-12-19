@@ -197,7 +197,7 @@ export function startWorkers(): void {
       expires_minutes: expiresMinutes,
     });
     await mailer.send({ to: email, ...rendered });
-    logger.info({ email, provider: mailer.kind }, 'password-reset email sent');
+    logger.info({ provider: mailer.kind }, 'password-reset email sent');
   });
 
   // Cron registration talks to Redis; a boot-time blip must not silently
@@ -270,7 +270,8 @@ async function titleChat(chat_id: string): Promise<void> {
     return;
   }
   await db.update(chats).set({ title, updated_at: new Date() }).where(eq(chats.id, chat_id));
-  logger.info({ chat_id, title }, 'chat titled');
+  // Not the title: it summarises the question and often names the client.
+  logger.info({ chat_id, title_chars: title.length }, 'chat titled');
 }
 
 async function summarizeAttachment(attachment_id: string): Promise<void> {

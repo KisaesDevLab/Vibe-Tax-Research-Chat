@@ -71,7 +71,7 @@ export function extractAuthorities(text: string): Authority[] {
   if (bare) {
     const out = tryParse(bare[1]!);
     if (out) return out;
-    logger.warn({ snippet: bare[1]!.slice(0, 200) }, 'authorities bare-JSON parse failed');
+    logger.warn({ chars: bare[1]!.length }, 'authorities bare-JSON parse failed');
   }
 
   return [];

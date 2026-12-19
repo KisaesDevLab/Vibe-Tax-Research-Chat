@@ -15,14 +15,14 @@ import {
   plans,
   research_archives,
 } from '@vibe/db/schema';
-import { requireAuth } from '../../middleware/auth.js';
+import { requireAuth, requireWriter } from '../../middleware/auth.js';
 import { requirePlanning } from '../../middleware/planning-flag.js';
 import { audit } from '../../lib/audit.js';
 import { deleteClientDocumentFiles } from '../../lib/client-documents/storage.js';
 import { logger } from '../../lib/logger.js';
 
 export const clientsRouter = Router();
-clientsRouter.use(requireAuth, requirePlanning);
+clientsRouter.use(requireAuth, requireWriter, requirePlanning);
 
 const contactSchema = z.object({
   name: z.string().max(200).optional(),
@@ -392,5 +392,7 @@ clientsRouter.get('/:id/activity', async (req, res) => {
     )
     .orderBy(desc(audit_log.occurred_at))
     .limit(100);
-  res.json({ activity: rows });
+  // Who did what is for everyone; where they did it from is for admins.
+  const isAdmin = req.auth!.role === 'admin';
+  res.json({ activity: isAdmin ? rows : rows.map((r) => ({ ...r, ip: null })) });
 });

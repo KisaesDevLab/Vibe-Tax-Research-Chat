@@ -152,6 +152,14 @@ export async function endSsoSession(sid: string): Promise<void> {
   await pgStores.revocations.revoke({ sid }, now, new Date(now.getTime() + SID_REVOKE_TTL_MS));
 }
 
+/** Signs a person out everywhere, now: an account that was disabled, deleted or
+ *  given another role must not keep working until its access token runs out. */
+export async function endUserSessions(userId: string): Promise<void> {
+  const now = new Date();
+  await revokeRefreshByUser(getDb(), userId);
+  await pgStores.revocations.revoke({ userId }, now, new Date(now.getTime() + SID_REVOKE_TTL_MS));
+}
+
 const sessions: SessionAdapter = {
   /** Park the identity under a fresh sid and stash the one-time code for the
    *  post-login redirect; vibeAuthMiddleware() appends it to the Location. */

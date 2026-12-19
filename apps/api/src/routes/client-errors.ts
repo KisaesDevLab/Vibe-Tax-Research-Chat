@@ -9,6 +9,7 @@ import { client_errors, users } from '@vibe/db/schema';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { clientErrorLimiter } from '../lib/rate-limit.js';
 import { clientErrorSchema, recordClientError } from '../lib/client-errors.js';
+import { maskAll } from '../lib/pii/redact.js';
 import { audit } from '../lib/audit.js';
 import { logger } from '../lib/logger.js';
 
@@ -21,13 +22,13 @@ clientErrorsRouter.post('/', clientErrorLimiter, requireAuth, async (req, res) =
     return;
   }
   const report = parsed.data;
-  // Also into the api log, so it shows up next to server-side context.
+  // Also into the api log, so it shows up next to server-side context. Not the
+  // message: a parse error quotes the text it failed on.
   logger.warn(
     {
       client_error: {
         kind: report.kind,
         source: report.source,
-        message: report.message,
         route: report.route,
         chat_id: report.chat_id,
         message_id: report.message_id,
@@ -37,7 +38,16 @@ clientErrorsRouter.post('/', clientErrorLimiter, requireAuth, async (req, res) =
     'client render error reported',
   );
   try {
-    await recordClientError(report, {
+    // Error text can quote what it failed on, and admins read these rows.
+    const mask = (text: string | null | undefined) =>
+      text ? maskAll(text, { extended: true }) : text;
+    const stored = {
+      ...report,
+      message: maskAll(report.message, { extended: true }),
+      stack: mask(report.stack),
+      component_stack: mask(report.component_stack),
+    } as typeof report;
+    await recordClientError(stored, {
       user_id: req.auth!.user_id,
       user_agent: req.get('user-agent') ?? null,
       app_version: process.env.APP_VERSION ?? 'dev',

@@ -8,6 +8,10 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 const components: Components = {
+  // Never load an image: the browser would request its address the moment an
+  // answer renders, and a poisoned document or web page can get the model to
+  // write one that carries the conversation in its query string.
+  img: ({ alt }) => <span className="text-ink/60">[image{alt ? `: ${alt}` : ''}]</span>,
   // Section headings: extra top margin opens space between sections; the
   // first heading gets first:mt-0 so we don't leave a gap above the very
   // first line.

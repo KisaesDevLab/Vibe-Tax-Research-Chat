@@ -4,7 +4,7 @@
 import { Router } from 'express';
 import { eq } from 'drizzle-orm';
 import { getDb } from '@vibe/db';
-import { deliverables, deliverable_links } from '@vibe/db/schema';
+import { deliverables, deliverable_links, plans } from '@vibe/db/schema';
 import { audit } from '../lib/audit.js';
 import { verifyLinkToken } from '../lib/signed-links.js';
 import { deliverableStoragePath } from '../jobs/handlers/pdf-render.js';
@@ -42,6 +42,11 @@ dlRouter.get('/:token', async (req, res) => {
     res.status(404).json({ error: 'not_found' });
     return;
   }
+  const [plan] = await db
+    .select({ client_id: plans.client_id })
+    .from(plans)
+    .where(eq(plans.id, row.plan_id))
+    .limit(1);
   await db
     .update(deliverable_links)
     .set({ last_downloaded_at: new Date() })
@@ -51,7 +56,7 @@ dlRouter.get('/:token', async (req, res) => {
     action: 'deliverable.link.download',
     target_type: 'deliverable',
     target_id: row.id,
-    metadata: { link_id: link.id, kind: row.kind, sha256: row.sha256 },
+    metadata: { link_id: link.id, kind: row.kind, sha256: row.sha256, client_id: plan?.client_id },
     ip: req.ip,
   });
   res.setHeader('Content-Type', 'application/pdf');

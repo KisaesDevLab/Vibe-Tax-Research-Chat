@@ -1,4 +1,5 @@
 // Phase 1 — health endpoints. /api/health is cheap; /api/health/deep pings db + redis.
+import { logger } from '../lib/logger.js';
 import { Router } from 'express';
 import { getDb } from '@vibe/db';
 import { sql } from 'drizzle-orm';
@@ -27,7 +28,10 @@ healthRouter.get('/deep', async (_req, res) => {
     await getDb().execute(sql`SELECT 1`);
     checks.db = { ok: true, latency_ms: Date.now() - dbStart };
   } catch (err) {
-    checks.db = { ok: false, error: (err as Error).message };
+    // No driver message: it names hosts, ports and database users, and this
+    // route needs no sign-in.
+    logger.warn({ err }, 'health: database check failed');
+    checks.db = { ok: false, error: 'unreachable' };
   }
 
   // Redis check
@@ -36,7 +40,8 @@ healthRouter.get('/deep', async (_req, res) => {
     const ok = await pingRedis();
     checks.redis = { ok, latency_ms: Date.now() - redisStart };
   } catch (err) {
-    checks.redis = { ok: false, error: (err as Error).message };
+    logger.warn({ err }, 'health: redis check failed');
+    checks.redis = { ok: false, error: 'unreachable' };
   }
 
   const allOk = Object.values(checks).every((c) => c.ok);

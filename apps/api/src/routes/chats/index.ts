@@ -1,11 +1,15 @@
 // Phase 13 — chat CRUD; messages router mounted under /:id/messages.
+import path from 'node:path';
+import { rm } from 'node:fs/promises';
 import { Router } from 'express';
+import { dataDirs } from '../../config/paths.js';
+import { logger } from '../../lib/logger.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, inArray, sql } from 'drizzle-orm';
 import { buildSnippet, likePattern } from '../../lib/search/snippet.js';
 import { getDb } from '@vibe/db';
 import { chats, messages, skills as skillsTable, custom_skills } from '@vibe/db/schema';
-import { requireAuth } from '../../middleware/auth.js';
+import { requireAuth, requireWriter } from '../../middleware/auth.js';
 import { audit } from '../../lib/audit.js';
 import { messagesRouter } from './messages.js';
 import { attachmentsRouter } from './attachments.js';
@@ -20,7 +24,7 @@ const DISPATCHER_SLUGS = new Set(['cpa-pack-index']);
 const COMPLIANCE_SLUGS = new Set(['compliance-ssts-circular230']);
 
 export const chatsRouter = Router();
-chatsRouter.use(requireAuth);
+chatsRouter.use(requireAuth, requireWriter);
 
 const uuidSchema = z.string().uuid();
 
@@ -358,6 +362,14 @@ chatsRouter.delete('/:id', async (req, res) => {
     res.status(404).json({ error: 'not_found' });
     return;
   }
+  // The rows cascade; the uploaded files do not. Left behind they would sit on
+  // disk, and in every backup, with nothing pointing at them.
+  await rm(path.join(dataDirs().attachments, req.params.id), {
+    recursive: true,
+    force: true,
+  }).catch((err) =>
+    logger.error({ err, chat_id: req.params.id }, 'chat files could not be removed'),
+  );
   await audit({
     actor_user_id: req.auth!.user_id,
     action: 'chat.delete',

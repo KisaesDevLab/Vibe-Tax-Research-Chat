@@ -4,6 +4,7 @@
 // default: 1024 dim, cosine, $0.18/1M tokens at time of writing — cheap
 // enough that re-embedding the firm corpus on a model upgrade is a
 // one-time line item, not a budget concern.
+import { killSwitchOn } from '../kill-switch.js';
 import type { EmbeddingsClient, EmbeddingResult } from './types.js';
 import { logger } from '../logger.js';
 
@@ -44,6 +45,9 @@ export class VoyageEmbeddingsClient implements EmbeddingsClient {
   async embed(inputs: string[], inputType: 'document' | 'query'): Promise<EmbeddingResult> {
     if (inputs.length === 0) {
       return { vectors: [], inputTokens: 0, model: this.model };
+    }
+    if (killSwitchOn()) {
+      throw new Error('Embeddings are disabled by the ANTHROPIC_KILL_SWITCH environment flag.');
     }
     const body = {
       input: inputs,
