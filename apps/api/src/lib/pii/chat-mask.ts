@@ -1,4 +1,5 @@
-// Masking of chat text (the `pii_strip_enabled` setting, off by default).
+// Masking of chat text (the `pii_strip_enabled` setting: on for new installs,
+// off on installs older than that default).
 //
 // Core level only: SSN / ITIN, EIN and account numbers. The extended level
 // (names, dates, addresses) is for text nobody asks questions about; a research

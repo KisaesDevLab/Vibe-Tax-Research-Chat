@@ -716,7 +716,7 @@ archives, in the embeddings request and on the next user's screen. What holds th
   prompt and `GET …/attachments` (`coverage`, shown on the chip) both call it, so the screen cannot
   disagree with the prompt. Full text when it fits (60k chars per file, 180k per chat); otherwise the
   first part plus the summary. The picker's accept list must stay equal to what `lib/parsers` reads.
-- **Chat masking (`pii_strip_enabled`, off) is applied at the top of `runTurn`**, before the user row is
+- **Chat masking (`pii_strip_enabled`; seeded on for new installs, off on older ones) is applied at the top of `runTurn`**, before the user row is
   stored, and again on outbound history and files because those may predate the setting. Every other
   job that sends chat or attachment text (`chat-title`, `attachment-summarize`,
   `archive-title-tags`) must go through `chatMasker()`; so must any new one. Core level only: the

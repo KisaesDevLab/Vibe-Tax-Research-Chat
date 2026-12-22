@@ -49,7 +49,8 @@ sign-ins do not count.
 
 ## Chat data settings
 
-Admin → Settings. Both are off by default and every change is audited.
+Admin → Settings. Every change is audited. On a new install masking is on and retention is off.
+Installs set up before masking existed keep it off until an admin turns it on.
 
 - **Mask identifiers in chats** replaces numbers that look like SSNs, EINs and bank account
   numbers with a placeholder before a question is saved or sent to the AI. Text from attached

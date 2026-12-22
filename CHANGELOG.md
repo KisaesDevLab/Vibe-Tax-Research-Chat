@@ -20,7 +20,7 @@
 ### Added
 
 - Rename and delete for your own chats. Removing an attachment and sending a follow-up ask first.
-- Admin → Settings: mask SSN / EIN / account numbers in chats, and delete chats unused for a set number of days (never chats opened from a plan). Both off by default.
+- Admin → Settings: mask SSN / EIN / account numbers in chats, and delete chats unused for a set number of days (never chats opened from a plan). Masking is on for new installs and stays off on existing ones until turned on; retention is off.
 - The file picker offers Excel, OpenDocument spreadsheets, CSV and TSV.
 
 ### Removed

@@ -134,7 +134,9 @@ export async function runSeed(): Promise<void> {
 
   // 4. Default settings
   const defaults: Array<[string, unknown]> = [
-    [SETTING_KEYS.PII_STRIP_ENABLED, false],
+    // On for new installs (owner decision 2026-12-22). An existing row is kept,
+    // so an install that was seeded with `false` stays off until switched on.
+    [SETTING_KEYS.PII_STRIP_ENABLED, true],
     [SETTING_KEYS.CHAT_RETENTION_DAYS, null],
     [SETTING_KEYS.PLANNING_ENABLED, false],
     [SETTING_KEYS.PLAN_MEMOS_ENABLED, false],
