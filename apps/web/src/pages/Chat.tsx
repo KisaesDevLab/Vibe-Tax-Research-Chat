@@ -10,13 +10,24 @@ import { CompliancePanel } from '../components/panels/CompliancePanel';
 import { SkillsPanel } from '../components/panels/SkillsPanel';
 import { FollowUpActions } from '../components/panels/FollowUpActions';
 import { useChatStream, type SendExtras, type StreamingMessage } from '../hooks/useChatStream';
-import { api, apiFetch, ApiError } from '../lib/api';
+import { api, apiFetch } from '../lib/api';
 import { extractFollowUpActions, type FollowUpVerb } from '../lib/follow-up';
 import { useAppConfig } from '../lib/app-config';
 import { stripSidecars } from '../lib/sidecars';
 import { ArchiveDialog } from '../components/ArchiveDialog';
 import { NudgeBanner } from '../components/NudgeBanner';
-import type { ChatDTO, ClarifyAnswer, DocCitation, MessageDTO } from '@vibe/shared';
+import type {
+  AttachmentCoverage,
+  ChatDTO,
+  ClarifyAnswer,
+  DocCitation,
+  MessageDTO,
+} from '@vibe/shared';
+import { useAuth } from '../components/AuthProvider';
+import { ChatTitle } from '../components/ChatTitle';
+import { ACCEPT_ATTACHMENT_TYPES, coverageLabel, coverageNotes } from '../lib/attachments';
+import { describeError } from '../lib/error-text';
+import { clearUnsent, keepUnsent, unsentFor } from '../lib/unsent';
 import { DocCitationsPanel } from '../components/panels/DocCitationsPanel';
 import { PanelBoundary } from '../components/panels/PanelBoundary';
 import { ClarifyAnswerLabel, ClarifyPanel } from '../components/panels/ClarifyPanel';
@@ -28,15 +39,10 @@ interface AttachmentDTO {
   size_bytes: number;
   summary?: string | null;
   ocr_applied?: boolean;
+  coverage?: AttachmentCoverage;
   created_at: string;
 }
 
-// File picker accept= filter — mirrors the MIME types the server's parser
-// recognizes (lib/parsers/index.ts). Anything outside this list will still
-// upload and persist, but the parser will produce empty text and the model
-// won't see it. Better to reject up front in the picker.
-const ACCEPT_ATTACHMENT_TYPES =
-  '.pdf,.docx,.txt,.md,.html,.htm,.json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,text/html,application/json,image/png,image/jpeg,image/webp';
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 
 function formatBytes(n: number): string {
@@ -48,6 +54,7 @@ function formatBytes(n: number): string {
 export function ChatPage() {
   const { chatId } = useParams<{ chatId?: string }>();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const { user } = useAuth();
   if (!chatId) {
     return (
       <div className="flex h-full overflow-hidden bg-paper">
@@ -60,10 +67,17 @@ export function ChatPage() {
           <div className="flex-1 grid place-items-center text-ink/50 px-4">
             <div className="text-center">
               <div className="font-display text-2xl mb-2">Start a new research thread</div>
-              <div className="text-sm">
-                Select &quot;+ New&quot; <span className="md:hidden">from the menu</span>
-                <span className="hidden md:inline">in the sidebar</span>.
-              </div>
+              {user?.role === 'viewer' ? (
+                <div className="text-sm">
+                  Your account is view-only, so it cannot start a chat. Ask an administrator for
+                  access.
+                </div>
+              ) : (
+                <div className="text-sm">
+                  Select &quot;+ New&quot; <span className="md:hidden">from the menu</span>
+                  <span className="hidden md:inline">in the sidebar</span>.
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -104,7 +118,19 @@ function MobileSidebarToggle({ onOpen }: { onOpen: () => void }) {
 }
 
 function ChatView({ chatId }: { chatId: string }) {
-  const [draft, setDraft] = useState('');
+  const { user } = useAuth();
+  // The server refuses every change from a viewer, so offer none.
+  const canWrite = user?.role !== 'viewer';
+  const [draft, setDraft] = useState(() => unsentFor(user?.id, chatId));
+  // Read after an await, when the values this render closed over are stale.
+  const latest = useRef({ draft, chatId });
+  latest.current = { draft, chatId };
+  const [sendProblem, setSendProblem] = useState<{
+    chatId: string;
+    message: string;
+    /** Set when the text did not go back into the composer. */
+    unsent: { text: string; extra?: SendExtras } | null;
+  } | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const { streaming, send, abort, reset } = useChatStream();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -142,9 +168,11 @@ function ChatView({ chatId }: { chatId: string }) {
   useEffect(() => {
     if (streaming?.done) {
       void refetch();
+      // A file's summary may have arrived since: what is sent can change.
+      void refetchAttachments();
       reset();
     }
-  }, [streaming?.done, refetch, reset]);
+  }, [streaming?.done, refetch, refetchAttachments, reset]);
 
   // Every send goes through here so we know how many rows the chat had
   // when the turn started. The server persists the user row at stream
@@ -156,9 +184,31 @@ function ChatView({ chatId }: { chatId: string }) {
   // never counts as the latest turn, which is what left the question-mode
   // card read-only in the field.
   const rowsAtSendRef = useRef<number | null>(null);
-  const sendMessage = (text: string, extra?: SendExtras) => {
+  const busy = !!streaming && !streaming.done;
+  const sendMessage = async (text: string, extra?: SendExtras, fromComposer = false) => {
+    if (busy) return;
     rowsAtSendRef.current = data?.messages.length ?? 0;
-    return send(chatId, text, undefined, extra);
+    setSendProblem(null);
+    const failure = await send(chatId, text, undefined, extra);
+    if (!failure) {
+      clearUnsent();
+      return;
+    }
+    // Only the end-of-turn signal was lost: the row-count effect below has
+    // already found the saved answer and ended the turn.
+    if (failure.kind === 'dropped' && rowsAtSendRef.current === null) return;
+    const rejected = failure.kind === 'rejected';
+    const restore =
+      rejected && fromComposer && latest.current.chatId === chatId && !latest.current.draft.trim();
+    if (restore) setDraft(text);
+    // If the session ended, this page is already gone: keep the text for after
+    // the sign-in.
+    if (rejected && user) keepUnsent(user.id, chatId, text);
+    setSendProblem({
+      chatId,
+      message: failure.message,
+      unsent: rejected && !restore ? { text, extra } : null,
+    });
   };
   const rowCount = data?.messages.length ?? 0;
   useEffect(() => {
@@ -197,10 +247,7 @@ function ChatView({ chatId }: { chatId: string }) {
       setUploads((u) => u.filter((x) => x.tempId !== tempId));
       await refetchAttachments();
     } catch (err) {
-      const detail =
-        err instanceof ApiError
-          ? `${err.message} (HTTP ${err.status})`
-          : ((err as Error).message ?? 'Upload failed');
+      const detail = describeError(err, 'The upload failed.');
       setUploads((u) =>
         u.map((x) => (x.tempId === tempId ? { ...x, status: 'error', error: detail } : x)),
       );
@@ -208,25 +255,27 @@ function ChatView({ chatId }: { chatId: string }) {
   }
 
   async function uploadFiles(files: FileList | File[]): Promise<void> {
+    if (!canWrite) return;
     setAttachmentError(null);
     for (const file of Array.from(files)) await uploadOne(file);
   }
 
-  async function deleteAttachment(id: string): Promise<void> {
+  async function deleteAttachment(id: string, filename: string): Promise<void> {
+    if (!window.confirm(`Remove “${filename}” from this chat? The file is deleted.`)) return;
     try {
       await api(`/api/chats/${chatId}/attachments/${id}`, { method: 'DELETE' });
       await refetchAttachments();
     } catch (err) {
-      setAttachmentError((err as Error).message ?? 'Delete failed');
+      setAttachmentError(describeError(err, 'The file could not be removed.'));
     }
   }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!draft.trim()) return;
+    if (!draft.trim() || busy || !canWrite) return;
     const text = draft;
     setDraft('');
-    await sendMessage(text);
+    await sendMessage(text, undefined, true);
   }
 
   const provisionalCost = useMemo(() => {
@@ -253,7 +302,7 @@ function ChatView({ chatId }: { chatId: string }) {
         // anywhere on the page and have the file land on the active chat.
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
-          setDragOver(true);
+          setDragOver(canWrite);
         }
       }}
       onDragLeave={(e) => {
@@ -299,8 +348,12 @@ function ChatView({ chatId }: { chatId: string }) {
               <line x1="3" y1="18" x2="21" y2="18" />
             </svg>
           </button>
-          <div className="font-display text-base md:text-lg truncate flex-1 min-w-0">
-            {data?.chat.title ?? 'Loading…'}
+          {/* Keyed: a rename in progress must not carry over to another chat. */}
+          <ChatTitle
+            key={chatId}
+            chat={data?.chat}
+            editable={canWrite && !!data && data.chat.user_id === user?.id}
+          >
             {data?.chat.mode === 'plan' && data.chat.plan_id && (
               <Link
                 to={`/planning/${data.chat.plan_id}/strategies`}
@@ -310,9 +363,9 @@ function ChatView({ chatId }: { chatId: string }) {
                 plan chat
               </Link>
             )}
-          </div>
+          </ChatTitle>
           <div className="w-full md:w-auto md:shrink-0 flex flex-wrap items-center gap-2 md:gap-4">
-            {config.planning_enabled && data?.chat && (
+            {config.planning_enabled && canWrite && data?.chat && (
               <button
                 type="button"
                 onClick={() => setShowArchive(true)}
@@ -322,14 +375,18 @@ function ChatView({ chatId }: { chatId: string }) {
                 Archive…
               </button>
             )}
-            <QuestionModeToggle chat={data?.chat} onChange={() => void refetch()} />
-            <ReferenceLibraryToggle chat={data?.chat} onChange={() => void refetch()} />
+            {canWrite && (
+              <>
+                <QuestionModeToggle chat={data?.chat} onChange={() => void refetch()} />
+                <ReferenceLibraryToggle chat={data?.chat} onChange={() => void refetch()} />
+              </>
+            )}
             <div className="font-mono text-xs text-ink/50 hidden sm:block">
               {data?.messages.length ?? 0} messages
             </div>
           </div>
         </header>
-        {config.planning_enabled && (
+        {config.planning_enabled && canWrite && (
           <NudgeBanner chatId={chatId} onArchiveClick={() => setShowArchive(true)} />
         )}
         {showArchive && data?.chat && (
@@ -369,10 +426,15 @@ function ChatView({ chatId }: { chatId: string }) {
                     isLatestAssistant={
                       m.id === latestAssistantId && !(streaming && !streaming.done)
                     }
-                    onResend={(text) => void sendMessage(text)}
-                    onFollowUp={(verb) => void sendMessage(verb)}
-                    onAnswer={(text, answer) => void sendMessage(text, { clarify_answer: answer })}
-                    onConfirmFact={(citation, messageId) => setConfirmFact({ citation, messageId })}
+                    busy={busy}
+                    {...(canWrite && {
+                      onResend: (text: string) => void sendMessage(text),
+                      onFollowUp: (verb: FollowUpVerb) => void sendMessage(verb),
+                      onAnswer: (text: string, answer: ClarifyAnswer) =>
+                        void sendMessage(text, { clarify_answer: answer }),
+                      onConfirmFact: (citation: DocCitation, id: string) =>
+                        setConfirmFact({ citation, messageId: id }),
+                    })}
                   />
                 );
               });
@@ -417,7 +479,8 @@ function ChatView({ chatId }: { chatId: string }) {
                   {streaming.error && (
                     <div className="text-oxblood text-sm mt-2">{streaming.error}</div>
                   )}
-                  {streaming.done &&
+                  {canWrite &&
+                    streaming.done &&
                     (() => {
                       // The persisted message that takes over after refetch
                       // will render its own chips. This brief render covers
@@ -444,6 +507,38 @@ function ChatView({ chatId }: { chatId: string }) {
           className="shrink-0 px-4 sm:px-6 md:px-7 py-3 md:py-4 border-t border-ink/10 bg-paper"
         >
           <div className="max-w-4xl w-full">
+            {sendProblem?.chatId === chatId && !busy && (
+              <div
+                role="alert"
+                className="mb-2 border border-oxblood/40 bg-oxblood/5 text-oxblood text-sm rounded p-3"
+              >
+                <div>{sendProblem.message}</div>
+                {sendProblem.unsent ? (
+                  <div className="mt-1 text-ink/70 break-words whitespace-pre-wrap max-h-32 overflow-y-auto">
+                    Not sent: “{sendProblem.unsent.text}”
+                  </div>
+                ) : (
+                  draft && <div className="mt-1 text-ink/70">Your question is still below.</div>
+                )}
+                <div className="mt-2 flex gap-4">
+                  {sendProblem.unsent && (
+                    <button
+                      type="button"
+                      className="underline"
+                      onClick={() => {
+                        const { text, extra } = sendProblem.unsent!;
+                        void sendMessage(text, extra);
+                      }}
+                    >
+                      Send again
+                    </button>
+                  )}
+                  <button type="button" className="underline" onClick={() => setSendProblem(null)}>
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
             {(attachments.length > 0 || uploads.length > 0 || attachmentError) && (
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 {attachments.map((a) => (
@@ -451,7 +546,8 @@ function ChatView({ chatId }: { chatId: string }) {
                     key={a.id}
                     filename={a.filename}
                     sizeBytes={a.size_bytes}
-                    onRemove={() => void deleteAttachment(a.id)}
+                    warning={coverageLabel(a.coverage)}
+                    onRemove={canWrite ? () => void deleteAttachment(a.id, a.filename) : undefined}
                   />
                 ))}
                 {uploads.map((u) => (
@@ -475,6 +571,11 @@ function ChatView({ chatId }: { chatId: string }) {
                     </button>
                   </div>
                 )}
+                {coverageNotes(attachments.map((a) => a.coverage)).map((note) => (
+                  <div key={note} className="w-full text-xs text-ink/70">
+                    {note}
+                  </div>
+                ))}
               </div>
             )}
             <input
@@ -491,59 +592,72 @@ function ChatView({ chatId }: { chatId: string }) {
                 }
               }}
             />
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3 py-2 border border-ink/20 rounded text-ink/60 hover:text-ink hover:border-ink/40"
-                title="Attach a file (PDF, DOCX, TXT, MD, HTML)"
-              >
-                {/* Inline paperclip — avoids pulling in an icon package for one glyph. */}
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden
-                >
-                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-                </svg>
-              </button>
-              <textarea
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder={
-                  data?.chat.question_mode
-                    ? 'Ask a question — the assistant will interview you before researching…'
-                    : 'Ask a tax research question…'
-                }
-                rows={3}
-                className="flex-1 px-3 py-2 border border-ink/20 rounded font-body resize-none"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void onSubmit(e);
-                }}
-              />
-              {streaming && !streaming.done ? (
+            {!canWrite && (
+              <div className="text-sm text-ink/60">
+                Your account is view-only: you can read chats but not ask questions. Ask an
+                administrator for access.
+              </div>
+            )}
+            {canWrite && (
+              <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={abort}
-                  className="px-4 py-2 border border-oxblood text-oxblood rounded"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3 py-2 border border-ink/20 rounded text-ink/60 hover:text-ink hover:border-ink/40"
+                  aria-label="Attach a file"
+                  title="Attach a file (PDF, Word .docx, Excel, CSV, text, HTML)"
                 >
-                  Stop
+                  {/* Inline paperclip — avoids pulling in an icon package for one glyph. */}
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden
+                  >
+                    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                  </svg>
                 </button>
-              ) : (
-                <button type="submit" className="px-4 py-2 bg-ink text-paper rounded">
-                  Send
-                </button>
-              )}
-            </div>
-            <div className="text-[10px] text-ink/40 mt-1">
-              ⌘/Ctrl + Enter to send · drop files anywhere to attach
-            </div>
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder={
+                    data?.chat.question_mode
+                      ? 'Ask a question — the assistant will interview you before researching…'
+                      : 'Ask a tax research question…'
+                  }
+                  rows={3}
+                  className="flex-1 px-3 py-2 border border-ink/20 rounded font-body resize-none"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void onSubmit(e);
+                  }}
+                />
+                {streaming && !streaming.done ? (
+                  <button
+                    type="button"
+                    onClick={abort}
+                    className="px-4 py-2 border border-oxblood text-oxblood rounded"
+                  >
+                    Stop
+                  </button>
+                ) : (
+                  <button type="submit" className="px-4 py-2 bg-ink text-paper rounded">
+                    Send
+                  </button>
+                )}
+              </div>
+            )}
+            {canWrite && (
+              <div className="text-[10px] text-ink/40 mt-1">
+                ⌘/Ctrl + Enter to send · drop files anywhere to attach
+                {config.chat_masking_enabled &&
+                  ' · numbers that look like SSNs, EINs or bank accounts are masked; names are not'}
+              </div>
+            )}
           </div>
         </form>
       </div>
@@ -645,27 +759,37 @@ function QuestionModeToggle({
 function AttachmentChip({
   filename,
   sizeBytes,
+  warning,
   onRemove,
 }: {
   filename: string;
   sizeBytes: number;
-  onRemove: () => void;
+  /** How the assistant's view of the file falls short; null when it doesn't. */
+  warning: string | null;
+  onRemove?: () => void;
 }) {
   return (
-    <div className="inline-flex items-center gap-2 bg-ink/5 border border-ink/10 rounded px-2 py-1 text-xs">
-      <span className="font-mono truncate max-w-[14rem]" title={filename}>
+    <div
+      className={`inline-flex max-w-full items-center gap-2 border rounded px-2 py-1 text-xs ${
+        warning ? 'bg-gold/10 border-gold/50' : 'bg-ink/5 border-ink/10'
+      }`}
+    >
+      <span className="font-mono truncate min-w-0 max-w-[14rem]" title={filename}>
         {filename}
       </span>
-      <span className="text-ink/40">{formatBytes(sizeBytes)}</span>
-      <button
-        type="button"
-        onClick={onRemove}
-        className="text-ink/40 hover:text-oxblood ml-0.5"
-        title="Remove attachment"
-        aria-label="Remove attachment"
-      >
-        ×
-      </button>
+      <span className="text-ink/40 whitespace-nowrap">{formatBytes(sizeBytes)}</span>
+      {warning && <span className="text-oxblood">⚠ {warning}</span>}
+      {onRemove && (
+        <button
+          type="button"
+          onClick={onRemove}
+          className="text-ink/40 hover:text-oxblood ml-0.5"
+          title="Remove attachment"
+          aria-label="Remove attachment"
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 }
@@ -683,12 +807,9 @@ function PendingChip({
 }) {
   if (status === 'error') {
     return (
-      <div
-        className="inline-flex items-center gap-2 bg-oxblood/5 border border-oxblood/30 rounded px-2 py-1 text-xs text-oxblood"
-        title={error}
-      >
-        <span className="font-mono truncate max-w-[14rem]">{filename}</span>
-        <span className="text-oxblood/70">failed</span>
+      <div className="inline-flex max-w-full items-center gap-2 bg-oxblood/5 border border-oxblood/30 rounded px-2 py-1 text-xs text-oxblood">
+        <span className="font-mono truncate min-w-0 max-w-[14rem]">{filename}</span>
+        <span className="text-oxblood/70">{error ?? 'failed'}</span>
         <button type="button" onClick={onDismiss} className="ml-0.5" aria-label="Dismiss">
           ×
         </button>
@@ -767,6 +888,7 @@ function MessageBlock({
   chat,
   priorUserContent,
   isLatestAssistant = false,
+  busy = false,
   onResend,
   onFollowUp,
   onAnswer,
@@ -778,6 +900,8 @@ function MessageBlock({
   // Question mode — true for the newest assistant turn while nothing is
   // streaming, which is the only turn whose interview card is answerable.
   isLatestAssistant?: boolean;
+  /** A turn is running, so nothing else can be sent. */
+  busy?: boolean;
   onResend?: (text: string) => void;
   onFollowUp?: (verb: FollowUpVerb) => void;
   onAnswer?: (text: string, answer: ClarifyAnswer) => void;
@@ -812,6 +936,7 @@ function MessageBlock({
           <button
             type="button"
             onClick={() => onResend!(priorUserContent!)}
+            disabled={busy}
             className="not-italic text-ink/80 underline underline-offset-2 hover:text-ink whitespace-nowrap"
           >
             Re-send question
@@ -884,6 +1009,7 @@ function MessageBlock({
           <FollowUpActions
             verbs={actions.verbs}
             conclusionEcho={actions.conclusionEcho}
+            disabled={busy}
             onPick={onFollowUp}
           />
         );

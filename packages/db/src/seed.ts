@@ -134,11 +134,7 @@ export async function runSeed(): Promise<void> {
 
   // 4. Default settings
   const defaults: Array<[string, unknown]> = [
-    [SETTING_KEYS.COMPLIANCE_BANNER_ENABLED, true],
     [SETTING_KEYS.PII_STRIP_ENABLED, false],
-    [SETTING_KEYS.HIDE_UNVERIFIED_CITATIONS, false],
-    [SETTING_KEYS.SHOW_SKILLS_PANEL, true],
-    [SETTING_KEYS.HAIKU_FALLBACK_ROUTING, false],
     [SETTING_KEYS.CHAT_RETENTION_DAYS, null],
     [SETTING_KEYS.PLANNING_ENABLED, false],
     [SETTING_KEYS.PLAN_MEMOS_ENABLED, false],

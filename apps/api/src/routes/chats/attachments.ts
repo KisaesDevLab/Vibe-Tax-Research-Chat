@@ -4,7 +4,7 @@ import multer from 'multer';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { z } from 'zod';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, asc } from 'drizzle-orm';
 import { getDb } from '@vibe/db';
 import { chats, chat_attachments } from '@vibe/db/schema';
 import { requireAuth } from '../../middleware/auth.js';
@@ -12,6 +12,7 @@ import { parseAttachment } from '../../lib/parsers/index.js';
 import { attachmentSummarizeQueue } from '../../jobs/queues.js';
 import { logger } from '../../lib/logger.js';
 import { dataDirs } from '../../config/paths.js';
+import { attachmentCoverage } from '../../lib/attachments-context.js';
 
 export const attachmentsRouter = Router({ mergeParams: true });
 attachmentsRouter.use(requireAuth);
@@ -69,11 +70,15 @@ attachmentsRouter.post('/', upload.single('file'), async (req, res) => {
   const storagePath = path.join(STORAGE_ROOT, chatId, `${stamp}_${safeName}`);
   await fs.writeFile(storagePath, req.file.buffer);
 
-  // Parse
+  // A file the parser cannot open (password-protected, damaged) is kept like
+  // any other file without text: the page marks it as not readable.
   const parsed = await parseAttachment({
     buffer: req.file.buffer,
     mime_type: req.file.mimetype,
     filename: req.file.originalname,
+  }).catch((err: unknown) => {
+    logger.warn({ err, chat_id: chatId }, 'attachment could not be parsed');
+    return { full_text: '', ocr_applied: false };
   });
 
   const inserted = await getDb()
@@ -124,12 +129,18 @@ attachmentsRouter.get('/', async (req, res) => {
       mime_type: chat_attachments.mime_type,
       size_bytes: chat_attachments.size_bytes,
       summary: chat_attachments.summary,
+      full_text: chat_attachments.full_text,
       ocr_applied: chat_attachments.ocr_applied,
       created_at: chat_attachments.created_at,
     })
     .from(chat_attachments)
-    .where(eq(chat_attachments.chat_id, chatId));
-  res.json({ attachments: rows });
+    .where(eq(chat_attachments.chat_id, chatId))
+    // Upload order decides which files fit, as it does when a question is sent.
+    .orderBy(asc(chat_attachments.created_at));
+  const coverage = attachmentCoverage(rows);
+  res.json({
+    attachments: rows.map(({ full_text: _text, ...a }, i) => ({ ...a, coverage: coverage[i] })),
+  });
 });
 
 attachmentsRouter.delete('/:attachment_id', async (req, res) => {

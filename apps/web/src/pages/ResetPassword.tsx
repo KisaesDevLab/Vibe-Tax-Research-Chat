@@ -4,6 +4,7 @@
 import { useState, useMemo, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../lib/api';
+import { describeError } from '../lib/error-text';
 
 export function ResetPasswordPage() {
   const navigate = useNavigate();
@@ -44,7 +45,7 @@ export function ResetPasswordPage() {
       } else if (err instanceof ApiError && err.status === 429) {
         setError('Too many attempts. Please wait an hour and try again.');
       } else {
-        setError((err as Error).message ?? 'Something went wrong.');
+        setError(describeError(err));
       }
     } finally {
       setBusy(false);

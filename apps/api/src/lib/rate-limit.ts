@@ -1,5 +1,8 @@
 // Phase 3 + 28 — Redis-backed rate limiters.
-//   loginLimiter: 5 attempts / 15 min / IP — defends /api/auth/login.
+//   loginLimiter: 5 FAILED attempts / 15 min / IP — defends /api/auth/login.
+//     A successful sign-in is taken back off the count: an office shares one
+//     address. It takes back only itself, so one valid account cannot be used
+//     to clear the failures of a password-guessing run.
 //   setupBootstrapLimiter: 5 attempts / 15 min / IP — defends /api/setup/bootstrap
 //     so a partially-restored DB (zero admins) cannot be brute-bootstrapped.
 //   forgotPasswordLimiter: 5 attempts / 60 min / IP — defends the public
@@ -30,6 +33,7 @@ export const loginLimiter = rateLimit({
   max: 5,
   standardHeaders: true,
   legacyHeaders: false,
+  skipSuccessfulRequests: true,
   store: new RedisStore({ sendCommand, prefix: 'rl:login:' }),
   message: { error: 'too_many_login_attempts', retry_after_seconds: 900 },
 });

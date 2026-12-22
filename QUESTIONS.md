@@ -74,15 +74,17 @@ on first run.
 ## Chat history retention
 
 **Question:** Forever vs 7 years (kickoff §10 item 2).
-**Default applied:** Forever; admin-configurable via `settings.chat_retention_days` (null =
-forever).
-**Reversible:** Change setting; nightly job in `apps/api/src/jobs/retention.ts` (stub).
+**Default applied:** Forever; admin-configurable in Admin → Settings → Chat retention
+(`settings.chat_retention_days`, null = forever).
+**Reversible:** Change the setting; the daily `chat-retention` job is `runChatRetention` in
+`apps/api/src/lib/chats/delete.ts`.
 
 ## Per-chat model override
 
 **Question:** Admin-only or per-user (kickoff §10 item 5).
 **Default applied:** Per-user, gated by `users.can_override_model` flag (default true).
-**Reversible:** Flip the flag, or remove the model picker from `apps/web/src/components/ChatHeader.tsx`.
+**Reversible:** Flip the flag. The API enforces it (`apps/api/src/lib/chats/model-override.ts`); the
+web app has no model picker.
 
 ## Single API key vs per-user
 
@@ -103,7 +105,8 @@ comes from a skill whose `skill_versions.status_field == 'stub'`.
 **Question:** Show or hide the dispatcher's chosen skills in UI (kickoff §10 item 3).
 **Default applied:** Show. Phase 20's Skills panel renders `cpa-pack-index` (oxblood),
 `compliance-ssts-circular230` (moss), and routed skills.
-**Reversible:** Hide via `settings.show_skills_panel = false`.
+**Reversible:** Remove `SkillsPanel` from `apps/web/src/pages/Chat.tsx`. (The `show_skills_panel`
+setting never did anything and is gone.)
 
 ---
 
@@ -133,8 +136,8 @@ merge.
 ## PII detect pass for archival
 
 **Question:** TP-11 routes archive snapshots through Vibe Shield (Presidio) in detect
-mode; no Shield exists in this repo (`pii_strip_enabled` is a seeded key with no
-implementation).
+mode; no Shield exists in this repo (`pii_strip_enabled` was then a seeded key with no
+implementation; it now masks identifiers in chats, see `apps/api/src/lib/pii/chat-mask.ts`).
 **Decision (user, 2026-07-19):** Local in-process detector (regex + context rules for
 SSN/EIN/account numbers) with the same hits + one-click-redaction UX before the snapshot
 freezes. Swappable for Shield/Presidio later behind the same detect interface.

@@ -1,8 +1,8 @@
 // Phase 14 — SSE consumer for streaming chat. Reconnect, abort, partial render.
 import { useCallback, useRef, useState } from 'react';
 import type { ClarifyAnswer } from '@vibe/shared';
-import { apiFetch, apiUrl } from '../lib/api';
-import { tokenStore } from '../lib/token-store';
+import { apiFetch } from '../lib/api';
+import { describeError } from '../lib/error-text';
 
 export interface StreamUsage {
   input_tokens?: number;
@@ -36,13 +36,30 @@ export interface SendExtras {
   clarify_answer?: ClarifyAnswer;
 }
 
+/**
+ * Why a send did not run its course. The page has to show this itself: the
+ * streaming object is reset as soon as the turn is over, and nothing about the
+ * failure is stored on the server.
+ *   rejected → the question was not accepted; nothing was saved or charged
+ *   dropped  → the connection broke; the server may still be answering
+ */
+export interface SendFailure {
+  kind: 'rejected' | 'dropped';
+  message: string;
+}
+
 export function useChatStream() {
   const [streaming, setStreaming] = useState<StreamingMessage | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const chatIdRef = useRef<string | null>(null);
 
   const send = useCallback(
-    async (chatId: string, content: string, model_id?: string, extra?: SendExtras) => {
+    async (
+      chatId: string,
+      content: string,
+      model_id?: string,
+      extra?: SendExtras,
+    ): Promise<SendFailure | null> => {
       const ac = new AbortController();
       abortRef.current = ac;
       chatIdRef.current = chatId;
@@ -56,62 +73,26 @@ export function useChatStream() {
         started_at: Date.now(),
       });
 
-      const access = tokenStore.getAccess();
       let res: Response;
       try {
-        res = await fetch(apiUrl(`/api/chats/${chatId}/messages`), {
+        // apiFetch renews an access token that expired while the page sat
+        // open, and throws ApiError on any non-2xx answer.
+        res = await apiFetch(`/api/chats/${chatId}/messages`, {
           method: 'POST',
           signal: ac.signal,
-          headers: {
-            'content-type': 'application/json',
-            ...(access ? { authorization: `Bearer ${access}` } : {}),
-            accept: 'text/event-stream',
-          },
+          headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
           body: JSON.stringify({ content, model_id, clarify_answer: extra?.clarify_answer }),
         });
+        if (!res.body) throw new TypeError('empty response');
       } catch (err) {
-        // fetch() rejects (before any response) on a dropped connection,
-        // DNS failure, CORS rejection, or a server that's down — and on
-        // AbortController.abort() if the user clicks Stop before the
-        // response arrives. Callers invoke send() as `void send(...)`, so a
-        // throw here would surface as an unhandled rejection and leave the
-        // UI stuck on "Drafting" forever. Finish the stream with an error
-        // instead (mirroring the AbortError convention in the reader loop
-        // below: a deliberate Stop shows no error banner).
-        const aborted = (err as Error)?.name === 'AbortError';
-        setStreaming((s) => ({
-          ...(s ?? {
-            text: '',
-            usage: {},
-            tool_uses: [],
-            done: true,
-            user_message: content,
-            clarify_answer: extra?.clarify_answer,
-            started_at: Date.now(),
-          }),
-          done: true,
-          error: aborted
-            ? undefined
-            : 'Could not reach the server. Check your connection and re-send your question.',
-        }));
-        abortRef.current = null;
-        return;
-      }
-      if (!res.ok || !res.body) {
-        setStreaming((s) => ({
-          ...(s ?? {
-            text: '',
-            usage: {},
-            tool_uses: [],
-            done: true,
-            user_message: content,
-            clarify_answer: extra?.clarify_answer,
-            started_at: Date.now(),
-          }),
-          done: true,
-          error: `HTTP ${res.status}`,
-        }));
-        return;
+        // A deliberate Stop before the response is not an error.
+        const failure: SendFailure | null =
+          (err as Error)?.name === 'AbortError'
+            ? null
+            : { kind: 'rejected', message: describeError(err) };
+        setStreaming((s) => (s ? { ...s, done: true, error: failure?.message } : s));
+        if (abortRef.current === ac) abortRef.current = null;
+        return failure;
       }
 
       const reader = res.body.getReader();
@@ -184,22 +165,19 @@ export function useChatStream() {
       // underlying socket, etc.), force streaming.done = true so the UI
       // refetches and the system_note the server wrote becomes visible
       // — instead of the chat hanging on "Drafting answer" indefinitely.
+      let failure: SendFailure | null = null;
       if (!sawDoneEvent) {
-        setStreaming((s) =>
-          s
-            ? {
-                ...s,
-                done: true,
-                error:
-                  s.error ??
-                  (networkError?.name === 'AbortError'
-                    ? undefined
-                    : 'Connection closed before the assistant finished. Re-send your question to retry.'),
-              }
-            : null,
-        );
+        if (networkError?.name !== 'AbortError') {
+          failure = {
+            kind: 'dropped',
+            message:
+              'The connection was lost. The answer may still be finishing on the server: wait a minute and reload the page before asking again.',
+          };
+        }
+        setStreaming((s) => (s ? { ...s, done: true, error: s.error ?? failure?.message } : null));
       }
-      abortRef.current = null;
+      if (abortRef.current === ac) abortRef.current = null;
+      return failure;
     },
     [],
   );

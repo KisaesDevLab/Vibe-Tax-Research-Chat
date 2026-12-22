@@ -6,9 +6,11 @@ import { api } from './api';
 
 export interface AppConfig {
   planning_enabled: boolean;
+  /** SSN / EIN / account-number patterns are masked in chats. */
+  chat_masking_enabled: boolean;
 }
 
-const DEFAULT_CONFIG: AppConfig = { planning_enabled: false };
+const DEFAULT_CONFIG: AppConfig = { planning_enabled: false, chat_masking_enabled: false };
 
 // `loading` lets route guards wait for the real value instead of
 // redirecting away from /planning//clients deep links before the first

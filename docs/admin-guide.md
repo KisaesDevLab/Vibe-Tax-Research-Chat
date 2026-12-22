@@ -30,13 +30,34 @@ Roll back by editing the rates manually — there is no automatic rollback.
 
 Admin → Users.
 
-| Action       | Endpoint                                           | Notes                                      |
-| ------------ | -------------------------------------------------- | ------------------------------------------ |
-| Invite       | `POST /api/admin/users`                            | One-time password; reset after first login |
-| Disable      | `PATCH /api/admin/users/:id is_active=false`       | Login blocked, chats preserved             |
-| Spend cap    | `PATCH /api/admin/users/:id monthly_spend_cap_usd` | Hard cap; turns blocked when exceeded      |
-| Set password | `POST /api/admin/users/:id/set-password`           | Admin sets a new password directly         |
-| Soft-delete  | `DELETE /api/admin/users/:id`                      | `deleted_at` set; audit history preserved  |
+| Action       | Endpoint                                           | Notes                                                                                             |
+| ------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Invite       | `POST /api/admin/users`                            | You set the first password. Nothing makes the user change it: ask them to use **Change password** |
+| Disable      | `PATCH /api/admin/users/:id is_active=false`       | Login blocked, chats preserved                                                                    |
+| Spend cap    | `PATCH /api/admin/users/:id monthly_spend_cap_usd` | Hard cap; turns blocked when exceeded                                                             |
+| Set password | `POST /api/admin/users/:id/set-password`           | Admin sets a new password directly                                                                |
+| Soft-delete  | `DELETE /api/admin/users/:id`                      | `deleted_at` set; audit history preserved                                                         |
+
+Roles:
+
+- **admin**: everything, including other users' chats by direct link and all of Admin.
+- **user**: their own chats, plus Planning and Clients when that module is on.
+- **viewer**: read only. Cannot start a chat, ask a question, attach a file or change anything.
+
+Sign-in is limited to 5 failed attempts per 15 minutes from one network address. Successful
+sign-ins do not count.
+
+## Chat data settings
+
+Admin → Settings. Both are off by default and every change is audited.
+
+- **Mask identifiers in chats** replaces numbers that look like SSNs, EINs and bank account
+  numbers with a placeholder before a question is saved or sent to the AI. Text from attached
+  files and older messages is masked when it is sent; the stored originals are unchanged. It
+  matches patterns only: names, addresses and birth dates pass through.
+- **Chat retention** deletes chats nobody has used for the number of days you set (30 to 3650),
+  once a day at 04:00 server time, with their attached files. Chats opened from a plan and archived research are kept. Backups
+  made earlier still contain the deleted chats.
 
 ## Backup & restore (disaster recovery)
 
@@ -96,9 +117,10 @@ CLI. All three run the same engine:
 
 After a successful restore, **restart the api container** and sign in with
 the credentials from the server the backup came from. If the archive's
-`MASTER_KEY` differs from this server's, the result says so and shows the
-key to set — until it matches, the stored Anthropic key and SMTP password
-cannot be decrypted.
+`MASTER_KEY` differs from this server's, the stored secrets (Anthropic key,
+SMTP password) are re-encrypted for this server during the restore; there is
+no key to copy. Only an archive that carries no key asks you to set
+`MASTER_KEY` by hand.
 
 **Rollback**: until the next restore, the previous database and files are
 retained; _Roll back to the previous generation_ (or `vibe-backup
@@ -168,11 +190,12 @@ UI in v1.5.
 
 ## Bull Board (queues)
 
-Admin-only at `/admin/queues`. Shows queue depth, in-flight jobs, failures, retries for:
+Admin-only at `/admin/queues`. Shows queue depth, in-flight jobs, failures and retries for
+every queue in `apps/api/src/jobs/queues.ts`. The ones behind the research chat:
 
-- `skills:sync` — dry-runs from cron and webhooks
-- `skills:ingest` — first-time ingestion
-- `chat:title` — Haiku auto-titler
-- `usage:rollup` — hourly materialized-view refresh
-- `attachment:summarize` — async PDF/DOCX summarizer
-- `notifications:email` — admin email alerts (TODO)
+- `skills-sync` — nightly dry-run and webhooks
+- `chat-title` — names a chat after its first answer
+- `attachment-summarize` — summary of an attached file
+- `usage-rollup` — hourly usage totals
+- `notifications-email` — password-reset emails
+- `chat-retention` — daily; deletes unused chats when retention is on

@@ -1,6 +1,7 @@
 // Phase 33 — chip-button row that follows the rendered "Next steps
-// (follow-up routing)" markdown block on every assistant answer. Each
-// click submits the bare verb as a new user turn; the dispatcher in the
+// (follow-up routing)" markdown block on every assistant answer. A click asks
+// for confirmation, since what follows is a new paid turn, and then submits
+// the bare verb as a user message; the dispatcher in the
 // `cpa-pack-index` skill recognizes the verb and routes the conclusion
 // to the destination skill.
 import { useState } from 'react';
@@ -25,15 +26,11 @@ export function FollowUpActions({
   disabled?: boolean;
   onPick: (verb: FollowUpVerb) => void;
 }) {
-  const [picked, setPicked] = useState<FollowUpVerb | null>(null);
+  // Chosen but not confirmed. Not kept once sent: a send that fails must leave
+  // the buttons usable.
+  const [pending, setPending] = useState<FollowUpVerb | null>(null);
   const present = new Set(verbs);
-  const isLocked = disabled || picked !== null;
-
-  const handle = (verb: FollowUpVerb) => {
-    if (isLocked) return;
-    setPicked(verb);
-    onPick(verb);
-  };
+  const pendingVerb = disabled ? undefined : FOLLOW_UP_VERBS.find((v) => v.verb === pending);
 
   return (
     <div className="border-t border-ink/10 pt-3">
@@ -50,13 +47,14 @@ export function FollowUpActions({
               </span>
               <div className="flex flex-wrap gap-2">
                 {inGroup.map((v) => {
-                  const isPicked = picked === v.verb;
+                  const isPicked = pendingVerb?.verb === v.verb;
                   return (
                     <button
                       key={v.verb}
                       type="button"
-                      onClick={() => handle(v.verb)}
-                      disabled={isLocked}
+                      onClick={() => setPending(isPicked ? null : v.verb)}
+                      disabled={disabled}
+                      aria-pressed={isPicked}
                       title={v.hint}
                       aria-label={`${GROUP_LABEL[g]} as ${v.label}`}
                       className={
@@ -75,6 +73,28 @@ export function FollowUpActions({
           );
         })}
       </div>
+      {pendingVerb && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+          <span>Ask for “{pendingVerb.label}”? This starts a new question, with its own cost.</span>
+          <button
+            type="button"
+            onClick={() => {
+              setPending(null);
+              onPick(pendingVerb.verb);
+            }}
+            className="text-xs px-3 py-1 bg-ink text-paper rounded"
+          >
+            Send
+          </button>
+          <button
+            type="button"
+            onClick={() => setPending(null)}
+            className="text-xs px-3 py-1 border border-ink/20 rounded"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
     </div>
   );
 }

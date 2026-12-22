@@ -4,6 +4,7 @@
 // an unhandled rejection and hang the UI — it must finish with an error.
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
+import { tokenStore } from '../lib/token-store';
 import { useChatStream } from './useChatStream';
 
 afterEach(() => {
@@ -34,7 +35,7 @@ describe('useChatStream reset() vs straggling events', () => {
     );
 
     const { result } = renderHook(() => useChatStream());
-    let sending!: Promise<void>;
+    let sending!: Promise<unknown>;
     await act(async () => {
       sending = result.current.send('chat-1', 'hello');
       // Let the first two events land.
@@ -70,7 +71,9 @@ describe('useChatStream send() error paths', () => {
     // Must not reject — a throw here would be an unhandled rejection for
     // the `void send(...)` callers.
     await act(async () => {
-      await expect(result.current.send('chat-1', 'hello')).resolves.toBeUndefined();
+      await expect(result.current.send('chat-1', 'hello')).resolves.toMatchObject({
+        kind: 'rejected',
+      });
     });
 
     expect(result.current.streaming?.done).toBe(true);
@@ -90,11 +93,47 @@ describe('useChatStream send() error paths', () => {
     const { result } = renderHook(() => useChatStream());
 
     await act(async () => {
-      await expect(result.current.send('chat-1', 'hello')).resolves.toBeUndefined();
+      await expect(result.current.send('chat-1', 'hello')).resolves.toBeNull();
     });
 
     expect(result.current.streaming?.done).toBe(true);
     expect(result.current.streaming?.error).toBeUndefined();
+  });
+
+  it('renews an expired session and sends the question again', async () => {
+    tokenStore.set('old', 'refresh-1');
+    const sent: Array<string | null> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url).endsWith('/api/auth/refresh'))
+          return new Response('{"access_token":"new","refresh_token":"refresh-2"}');
+        const bearer = new Headers(init?.headers).get('authorization');
+        sent.push(bearer);
+        return bearer === 'Bearer new'
+          ? new Response('event: done\ndata: {"cost":0,"usage":{}}\n\n')
+          : new Response('{"error":"unauthorized"}', { status: 401 });
+      }),
+    );
+    const { result } = renderHook(() => useChatStream());
+    await act(async () => {
+      await expect(result.current.send('chat-1', 'hello')).resolves.toBeNull();
+    });
+    expect(sent).toEqual(['Bearer old', 'Bearer new']);
+    tokenStore.clear();
+  });
+
+  it('reports a connection lost mid-answer as dropped, not as unsent', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('event: text\ndata: {"delta":"hi"}\n\n')),
+    );
+    const { result } = renderHook(() => useChatStream());
+    await act(async () => {
+      await expect(result.current.send('chat-1', 'hello')).resolves.toMatchObject({
+        kind: 'dropped',
+      });
+    });
   });
 });
 
@@ -118,7 +157,7 @@ describe('useChatStream abort()', () => {
       }),
     );
     const { result } = renderHook(() => useChatStream());
-    let sending!: Promise<void>;
+    let sending!: Promise<unknown>;
     await act(async () => {
       sending = result.current.send('chat-1', 'hello');
       await new Promise((r) => setTimeout(r, 10));

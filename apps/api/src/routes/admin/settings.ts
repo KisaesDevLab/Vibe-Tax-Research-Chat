@@ -10,6 +10,12 @@ import { getSetting, setSetting, deleteSetting } from '../../lib/settings-store.
 import { fingerprint } from '../../lib/crypto.js';
 import { validateKey } from '../../lib/anthropic/client.js';
 import {
+  MAX_RETENTION_DAYS,
+  MIN_RETENTION_DAYS,
+  chatRetentionDays,
+  countIdleChats,
+} from '../../lib/chats/delete.js';
+import {
   aiMode,
   routerEnvConfigured,
   setAiModeOverride,
@@ -451,6 +457,63 @@ adminSettingsRouter.post('/planning-enabled', async (req, res) => {
     ip: req.ip,
   });
   res.json({ ok: true, enabled: parsed.data.enabled });
+});
+
+// ── Masking of identifiers in chats (lib/pii/chat-mask.ts) ───────────────
+const piiStripSchema = z.object({ enabled: z.boolean() });
+
+adminSettingsRouter.put('/pii-strip-enabled', async (req, res) => {
+  const parsed = piiStripSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'bad_request' });
+    return;
+  }
+  await setSetting(SETTING_KEYS.PII_STRIP_ENABLED, parsed.data.enabled, {
+    updated_by: req.auth!.user_id,
+  });
+  await audit({
+    actor_user_id: req.auth!.user_id,
+    action: 'admin.settings.pii_strip_enabled.set',
+    metadata: { enabled: parsed.data.enabled },
+    ip: req.ip,
+  });
+  res.json({ ok: true, enabled: parsed.data.enabled });
+});
+
+// ── Chat retention (lib/chats/delete.ts) ─────────────────────────────────
+// null keeps chats for ever. The preview lets the page say how many chats a
+// value would delete before it is saved.
+const retentionDays = z.coerce.number().int().min(MIN_RETENTION_DAYS).max(MAX_RETENTION_DAYS);
+
+adminSettingsRouter.get('/chat-retention', async (_req, res) => {
+  res.json({ days: await chatRetentionDays(), min: MIN_RETENTION_DAYS, max: MAX_RETENTION_DAYS });
+});
+
+adminSettingsRouter.get('/chat-retention/preview', async (req, res) => {
+  const days = retentionDays.safeParse(req.query.days);
+  if (!days.success) {
+    res.status(400).json({ error: 'bad_request' });
+    return;
+  }
+  res.json({ days: days.data, chats: await countIdleChats(days.data) });
+});
+
+adminSettingsRouter.put('/chat-retention', async (req, res) => {
+  const body = z.object({ days: z.union([z.null(), retentionDays]) }).safeParse(req.body);
+  if (!body.success) {
+    res.status(400).json({ error: 'bad_request' });
+    return;
+  }
+  const { days } = body.data;
+  if (days === null) await deleteSetting(SETTING_KEYS.CHAT_RETENTION_DAYS);
+  else await setSetting(SETTING_KEYS.CHAT_RETENTION_DAYS, days, { updated_by: req.auth!.user_id });
+  await audit({
+    actor_user_id: req.auth!.user_id,
+    action: 'admin.settings.chat_retention_days.set',
+    metadata: { days },
+    ip: req.ip,
+  });
+  res.json({ ok: true, days });
 });
 
 // ── TP-14 — plan memos flag (QA round 1: previously unsettable) ─────────

@@ -1,17 +1,14 @@
 // Phase 13 — chat CRUD; messages router mounted under /:id/messages.
-import path from 'node:path';
-import { rm } from 'node:fs/promises';
 import { Router } from 'express';
-import { dataDirs } from '../../config/paths.js';
-import { logger } from '../../lib/logger.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, inArray, sql } from 'drizzle-orm';
 import { buildSnippet, likePattern } from '../../lib/search/snippet.js';
 import { getDb } from '@vibe/db';
 import { chats, messages, skills as skillsTable, custom_skills } from '@vibe/db/schema';
 import { requireAuth, requireWriter } from '../../middleware/auth.js';
-import { audit } from '../../lib/audit.js';
-import { messagesRouter } from './messages.js';
+import { deleteChat } from '../../lib/chats/delete.js';
+import { mayOverrideModel } from '../../lib/chats/model-override.js';
+import { messagesRouter, stopTurns } from './messages.js';
 import { attachmentsRouter } from './attachments.js';
 import { findAttachableClient } from '../clients/index.js';
 import { chatArchiveRouter } from '../archives.js';
@@ -48,6 +45,10 @@ chatsRouter.post('/', async (req, res) => {
       res.status(400).json({ error: 'unknown_or_merged_client' });
       return;
     }
+  }
+  if (parsed.data.default_model_id && !(await mayOverrideModel(req.auth!))) {
+    res.status(403).json({ error: 'model_override_not_allowed' });
+    return;
   }
   const inserted = await getDb()
     .insert(chats)
@@ -291,7 +292,7 @@ chatsRouter.get('/:id', async (req, res) => {
 });
 
 const patchSchema = z.object({
-  title: z.string().max(200).optional(),
+  title: z.string().trim().min(1).max(200).optional(),
   archived: z.boolean().optional(),
   pinned_pack_version: z.string().nullable().optional(),
   default_model_id: z.string().nullable().optional(),
@@ -313,6 +314,10 @@ chatsRouter.patch('/:id', async (req, res) => {
     return;
   }
   const isAdmin = req.auth!.role === 'admin';
+  if (parsed.data.default_model_id && !(await mayOverrideModel(req.auth!))) {
+    res.status(403).json({ error: 'model_override_not_allowed' });
+    return;
+  }
   const update: Record<string, unknown> = { updated_at: new Date() };
   if (parsed.data.title !== undefined) update.title = parsed.data.title;
   if (parsed.data.archived !== undefined)
@@ -354,30 +359,27 @@ chatsRouter.delete('/:id', async (req, res) => {
     return;
   }
   const isAdmin = req.auth!.role === 'admin';
-  const where = isAdmin
-    ? eq(chats.id, req.params.id)
-    : and(eq(chats.id, req.params.id), eq(chats.user_id, req.auth!.user_id));
-  const deleted = await getDb().delete(chats).where(where).returning({ id: chats.id });
-  if (deleted.length === 0) {
+  const [visible] = await getDb()
+    .select({ id: chats.id })
+    .from(chats)
+    .where(ownerOrAdminFilter(req.params.id, req.auth!.user_id, isAdmin))
+    .limit(1);
+  if (visible) {
+    // An answer still being written would otherwise go on costing money and
+    // then fail to save into a chat that is gone.
+    await stopTurns(req.params.id);
+  }
+  const deleted =
+    visible !== undefined &&
+    (await deleteChat(req.params.id, isAdmin ? undefined : eq(chats.user_id, req.auth!.user_id), {
+      actor_user_id: req.auth!.user_id,
+      metadata: { acted_as_admin: isAdmin },
+      ip: req.ip,
+    }));
+  if (!deleted) {
     res.status(404).json({ error: 'not_found' });
     return;
   }
-  // The rows cascade; the uploaded files do not. Left behind they would sit on
-  // disk, and in every backup, with nothing pointing at them.
-  await rm(path.join(dataDirs().attachments, req.params.id), {
-    recursive: true,
-    force: true,
-  }).catch((err) =>
-    logger.error({ err, chat_id: req.params.id }, 'chat files could not be removed'),
-  );
-  await audit({
-    actor_user_id: req.auth!.user_id,
-    action: 'chat.delete',
-    target_type: 'chat',
-    target_id: req.params.id,
-    metadata: { acted_as_admin: isAdmin },
-    ip: req.ip,
-  });
   res.status(204).end();
 });
 

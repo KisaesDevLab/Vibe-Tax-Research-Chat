@@ -703,6 +703,30 @@ archives, in the embeddings request and on the next user's screen. What holds th
   with no age limit, after restore recovery
   (a backup that died leaves the whole database unencrypted in the spool).
 
+### Chat page: failures, attachment coverage, masking, retention
+
+- **A failed send is reported by `send()`'s return value**, not by `streaming.error`: `Chat.tsx`
+  resets the streaming object as soon as a turn ends, which is how refusals (402, 403, expired 401)
+  used to vanish with the question. `rejected` = nothing stored, so the text goes back to the
+  composer; `dropped` = the server may still be answering, so never suggest re-sending at once.
+  `lib/unsent.ts` carries the text across a forced sign-in, in memory, for the same user only.
+- **No page prints an API error code.** `web/src/lib/error-text.ts` `describeError` maps codes, then
+  statuses, then falls back.
+- **`lib/attachments-context.ts` is the only place that decides what the model gets of a file.** The
+  prompt and `GET …/attachments` (`coverage`, shown on the chip) both call it, so the screen cannot
+  disagree with the prompt. Full text when it fits (60k chars per file, 180k per chat); otherwise the
+  first part plus the summary. The picker's accept list must stay equal to what `lib/parsers` reads.
+- **Chat masking (`pii_strip_enabled`, off) is applied at the top of `runTurn`**, before the user row is
+  stored, and again on outbound history and files because those may predate the setting. Every other
+  job that sends chat or attachment text (`chat-title`, `attachment-summarize`,
+  `archive-title-tags`) must go through `chatMasker()`; so must any new one. Core level only: the
+  extended level masks dates and places that a question depends on.
+- **Chats are deleted only through `lib/chats/delete.ts` `deleteChat`** (rows, files, audit). The route
+  stops a running turn first. Retention measures idleness by the newest MESSAGE as well as
+  `chats.updated_at`, because sending a message does not touch `updated_at`; an unset or damaged setting deletes nothing, and chats opened from a plan are never included (owner decision).
+- A setting nobody reads is removed, not left in the seed. `hide_unverified_citations` in particular:
+  hiding the Authorities row leaves the cite in the prose without its warning.
+
 ## Open architectural decisions
 
 See `QUESTIONS.md` for ambiguities resolved with applied defaults during the autonomous build.

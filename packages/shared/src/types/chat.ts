@@ -122,6 +122,18 @@ export interface Clarification {
   plan?: string[];
 }
 
+// How much of an attached file the assistant is given with each question.
+//   full       → all of its text
+//   partial    → the first used_chars of total_chars, plus the summary if ready
+//   summary    → only the machine-written summary
+//   skipped    → nothing: earlier files filled the space available
+//   unreadable → nothing: no text could be extracted (photo, scan, unknown type)
+export interface AttachmentCoverage {
+  state: 'full' | 'partial' | 'summary' | 'skipped' | 'unreadable';
+  used_chars: number;
+  total_chars: number;
+}
+
 // TP-8a — one document-grounded claim from a plan-scoped chat turn.
 export interface DocCitation {
   documentId: string;

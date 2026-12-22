@@ -6,7 +6,7 @@
 // — which previously crashed the API the first time the nightly cron tried
 // to checkout a non-existent tag.
 import { Worker, type Job } from 'bullmq';
-import { eq, asc, sql } from 'drizzle-orm';
+import { and, eq, asc, sql } from 'drizzle-orm';
 import { getRedis } from '../lib/redis.js';
 import { logger } from '../lib/logger.js';
 import { runDryRun } from '../lib/skills/sync.js';
@@ -18,6 +18,7 @@ import {
   tablesDraftQueue,
   strategyWatchQueue,
   archiveScanQueue,
+  chatRetentionQueue,
 } from './queues.js';
 import { env } from '../config/env.js';
 import { getDb } from '@vibe/db';
@@ -32,6 +33,8 @@ import {
 import { callClaude } from '../lib/anthropic/client.js';
 import { buildMailer, renderResetEmail } from '../lib/email/index.js';
 import { getSetting } from '../lib/settings-store.js';
+import { chatMasker } from '../lib/pii/chat-mask.js';
+import { runChatRetention } from '../lib/chats/delete.js';
 
 const connection = getRedis();
 
@@ -200,6 +203,10 @@ export function startWorkers(): void {
     logger.info({ provider: mailer.kind }, 'password-reset email sent');
   });
 
+  createWorker('chat-retention', async () => {
+    await runChatRetention();
+  });
+
   // Cron registration talks to Redis; a boot-time blip must not silently
   // mean "no crons until the next restart". Log the failure and retry
   // once after 30s — a second failure is logged and left for operators.
@@ -249,8 +256,10 @@ async function titleChat(chat_id: string): Promise<void> {
     .orderBy(asc(messages.created_at))
     .limit(4);
   if (recent.length === 0) return;
+  // Again on top of the send path: these turns may predate the setting.
+  const mask = await chatMasker();
   const transcript = recent
-    .map((r) => `${r.role.toUpperCase()}: ${r.content.slice(0, 800)}`)
+    .map((r) => `${r.role.toUpperCase()}: ${mask(r.content).slice(0, 800)}`)
     .join('\n\n');
   let title = 'Untitled chat';
   try {
@@ -269,7 +278,11 @@ async function titleChat(chat_id: string): Promise<void> {
     logger.warn({ err, chat_id }, 'chat:title generation failed');
     return;
   }
-  await db.update(chats).set({ title, updated_at: new Date() }).where(eq(chats.id, chat_id));
+  // Only while untitled: the user may have named the chat in the meantime.
+  await db
+    .update(chats)
+    .set({ title, updated_at: new Date() })
+    .where(and(eq(chats.id, chat_id), eq(chats.title, 'Untitled chat')));
   // Not the title: it summarises the question and often names the client.
   logger.info({ chat_id, title_chars: title.length }, 'chat titled');
 }
@@ -282,7 +295,8 @@ async function summarizeAttachment(attachment_id: string): Promise<void> {
     .where(eq(chat_attachments.id, attachment_id))
     .limit(1);
   if (!att || !att.full_text) return;
-  const text = att.full_text.slice(0, 80_000);
+  const mask = await chatMasker();
+  const text = mask(att.full_text.slice(0, 80_000));
   let summary = '';
   try {
     const r = await callClaude('attachment-summarize', {
@@ -292,7 +306,7 @@ async function summarizeAttachment(attachment_id: string): Promise<void> {
           content:
             `Summarize the following document in 5–8 sentences for a CPA. Focus on: client identifiers, ` +
             `tax years, dollar amounts, dates, and any flags requiring follow-up. Document name: ` +
-            `${att.filename}\n\n---\n\n${text}`,
+            `${mask(att.filename)}\n\n---\n\n${text}`,
         },
       ],
     });
@@ -371,5 +385,10 @@ async function scheduleCrons() {
     'weekly',
     { triggered_by: 'cron' },
     { repeat: { pattern: '30 5 * * 1' }, jobId: 'cron-archive-scan-weekly' },
+  );
+  await chatRetentionQueue.add(
+    'daily',
+    {},
+    { repeat: { pattern: '0 4 * * *' }, jobId: 'cron-chat-retention-daily' },
   );
 }
