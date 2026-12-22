@@ -85,7 +85,7 @@ Every `server_tool_use` block for a web tool, and its `web_search_tool_result` /
 | `sources`              | Links returned, offered again on follow-up turns     |
 | `cited_in_authorities` | Set true after Phase 18 cross-references the sidecar |
 
-Admin sees consultations per chat at `/admin/usage` (filterable). Per-firm SQL example:
+There is no page that lists these records; query them in the database. Example:
 
 ```sql
 SELECT domain, COUNT(*) AS hits, MAX(fetched_at) AS last_seen
@@ -114,12 +114,9 @@ End state (after Phase 36): all sources → `mcp`, with `authority_cache` taking
 Target: 80% cache hit rate, sub-100ms cached lookups, full appliance-side bytes (no PII or
 client identifiers ever transit Anthropic's edge for primary-source fetches).
 
-## Strict mode
+## Verified and unverified citations
 
-Per-firm setting `hide_unverified_citations` (default off):
-
-- **Off**: Claude's unverified citations render with a red ✗ chip; user can decide.
-- **On**: unverified citations are stripped from the rendered prose; the user only sees
-  authorities backed by an in-turn fetch.
-
-This is the SOX / strict-firm mode. The default off is per BUILD_PLAN §7.
+Each row in an answer's Authorities list is marked **✓ verified** when the page behind it was
+fetched during that turn, and **unverified** otherwise. Unverified citations are always shown and
+always marked. There is no setting that hides them: the citation would still stand in the prose,
+without the mark that warns about it.

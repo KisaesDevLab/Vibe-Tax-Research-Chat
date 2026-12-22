@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A question is no longer lost when it cannot be sent. An expired session is renewed and the
+  question sent; a refusal (spending limit, switched-off model, view-only account) shows the reason
+  and keeps the text.
+- View-only accounts no longer see buttons that do nothing; the page says the account is view-only.
+- Sign-in: only failed attempts count towards the 5-in-15-minutes limit, and errors are sentences
+  instead of codes.
+- Files the assistant cannot read (photos, scans, password-protected files) are marked on the chat,
+  and so are files it sees only part of. The full text of a file is now sent whenever it fits; before,
+  a short summary replaced it after the first question.
+- The assistant no longer points users to the Planning module when it is switched off.
+- A chat renamed during its first answer keeps that name.
+- `can_override_model` is enforced by the API.
+
+### Added
+
+- Rename and delete for your own chats. Removing an attachment and sending a follow-up ask first.
+- Admin → Settings: mask SSN / EIN / account numbers in chats, and delete chats unused for a set number of days (never chats opened from a plan). Masking is on for new installs and stays off on existing ones until turned on; retention is off.
+- The file picker offers Excel, OpenDocument spreadsheets, CSV and TSV.
+
+### Removed
+
+- Settings that never had any effect: `compliance_banner_enabled`, `hide_unverified_citations`,
+  `show_skills_panel`, `haiku_fallback_routing`. Photos are no longer offered in the file picker.
+
 ### Added
 
 - Wide scaffolding pass across all 29 v1 phases: monorepo skeleton, tests, Docker config,

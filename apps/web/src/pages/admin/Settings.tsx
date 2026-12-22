@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
 import { WebBudgetSection } from './WebBudgetSection';
+import { ChatMaskingSection, ChatRetentionSection } from './ChatDataSections';
 
 interface KeyStatus {
   configured: boolean;
@@ -217,6 +218,8 @@ export function AdminSettingsPage() {
         {error && <div className="text-oxblood text-sm mt-2">{error}</div>}
       </section>
 
+      <ChatMaskingSection />
+      <ChatRetentionSection />
       <PlanningModuleSection />
       <PlanReviewSection />
       <PlanMemosSection />

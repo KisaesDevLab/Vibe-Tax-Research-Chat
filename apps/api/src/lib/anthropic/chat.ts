@@ -571,13 +571,23 @@ function logWebFailure(
   );
 }
 
-export function buildSystemPrompt(opts: { firm_name?: string; question_mode?: boolean }): string {
+export function buildSystemPrompt(opts: {
+  firm_name?: string;
+  question_mode?: boolean;
+  /** Whether this firm has the Planning module; the prompt may only name it then. */
+  planning_enabled?: boolean;
+}): string {
   const date = new Date().toISOString().slice(0, 10);
   const firm = opts.firm_name ?? 'this firm';
   // Question mode sits at the END of the prompt: the interview rules say
   // "before you answer or do any work", so they must be the last thing the
   // model reads after the research and sidecar rules above.
   const questionMode = opts.question_mode ? `\n${buildQuestionModePrompt()}\n` : '';
+  const deliverable = opts.planning_enabled
+    ? `
+    For a formatted, firm-branded client deliverable, point them to the Planning module's
+    deliverables, which renders the PDF and issues a signed download link.`
+    : '';
   return `You are the AI research assistant for ${firm}, a U.S. CPA firm. Today's date is ${date}.
 
 You have the Vibe Tax Research Skills pack attached. The dispatcher (cpa-pack-index) has
@@ -635,9 +645,8 @@ Output medium:
   - Answer inline as Markdown — tables, fenced code, and the sidecar JSON blocks.
     Never produce a downloadable file or a Word / Excel / PDF attachment: this chat
     streams text, so a generated file would not reach the user.
-  - Do not use code execution to write documents. If the user needs a formatted,
-    firm-branded deliverable, tell them to build it in the Planning module's
-    deliverables, which renders the PDF and issues a signed download link.
+  - Do not use code execution to write documents. If the user needs a file, tell them to use
+    the Download PDF, Download DOCX or Download XLSX link above your answer.${deliverable}
 ${questionMode}`;
 }
 

@@ -4,6 +4,7 @@
 // by passing our own refresh token.
 import { useState } from 'react';
 import { api, ApiError } from '../lib/api';
+import { describeError } from '../lib/error-text';
 import { tokenStore } from '../lib/token-store';
 
 export function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
@@ -40,7 +41,7 @@ export function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
       if (err instanceof ApiError && err.message === 'invalid_current_password') {
         setError('Current password is incorrect.');
       } else {
-        setError((err as Error).message);
+        setError(describeError(err));
       }
     } finally {
       setBusy(false);

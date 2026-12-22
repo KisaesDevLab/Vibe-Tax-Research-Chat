@@ -24,6 +24,7 @@ import {
 } from '@kisaesdevlab/vibe-auth/react';
 import { useAuth, type LoginResponse } from '../components/AuthProvider';
 import { api, apiUrl, SPA_BASE_PATH } from '../lib/api';
+import { describeError } from '../lib/error-text';
 
 /** Pure so the parsing is tested; the page clears the fragment as soon as it has read it. */
 export function parseSsoCode(hash: string): string | null {
@@ -111,11 +112,7 @@ export function LoginPage({ breakglass = false }: { breakglass?: boolean } = {})
       .then((r) => completeLogin(r))
       .catch((err: Error) => {
         setSsoPending(false);
-        setError(
-          err.message === 'invalid_or_expired_code'
-            ? 'That sign-in link has expired or was already used. Please sign in again.'
-            : `Single sign-on failed (${err.message}).`,
-        );
+        setError(describeError(err, 'Single sign-on failed. Please try again.'));
       });
   }, [ssoCode, completeLogin]);
 
@@ -135,11 +132,9 @@ export function LoginPage({ breakglass = false }: { breakglass?: boolean } = {})
     } catch (err) {
       const code = (err as Error).message;
       setError(
-        code === 'local_login_disabled'
-          ? 'Password sign-in is disabled for this firm. Use single sign-on.'
-          : code === 'bad_request'
-            ? 'Enter your email address and password.'
-            : (code ?? 'Login failed'),
+        code === 'bad_request'
+          ? 'Enter your email address and password.'
+          : describeError(err, 'Sign-in failed. Please try again.'),
       );
     } finally {
       setBusy(false);

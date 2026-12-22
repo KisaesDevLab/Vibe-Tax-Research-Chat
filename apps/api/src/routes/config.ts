@@ -10,6 +10,9 @@ export const configRouter = Router();
 configRouter.use(requireAuth);
 
 configRouter.get('/', async (_req, res) => {
-  const planningEnabled = await getSetting<boolean>(SETTING_KEYS.PLANNING_ENABLED);
-  res.json({ planning_enabled: planningEnabled === true });
+  const [planningEnabled, masking] = await Promise.all([
+    getSetting<boolean>(SETTING_KEYS.PLANNING_ENABLED),
+    getSetting<boolean>(SETTING_KEYS.PII_STRIP_ENABLED),
+  ]);
+  res.json({ planning_enabled: planningEnabled === true, chat_masking_enabled: masking === true });
 });

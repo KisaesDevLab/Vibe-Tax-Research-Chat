@@ -66,3 +66,11 @@ describe('buildSystemPrompt — web grounding', () => {
     expect(prompt).toContain('compliance-ssts-circular230');
   });
 });
+
+describe('buildSystemPrompt — where to get a file', () => {
+  it('names the Planning module only when the firm has it', () => {
+    expect(buildSystemPrompt({ planning_enabled: true })).toContain('Planning module');
+    expect(buildSystemPrompt({})).not.toContain('Planning');
+    expect(buildSystemPrompt({})).toContain('Download PDF');
+  });
+});

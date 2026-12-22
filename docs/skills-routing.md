@@ -30,9 +30,8 @@ network calls.
    rule against its parent skill.
 5. **Score + filter**: scores accumulate; the top 8 wins. Always-attached skills get +1000
    to guarantee inclusion.
-6. **Fallback (off by default)**: a Haiku 4.5 classifier behind
-   `settings.haiku_fallback_routing`. Activates when the heuristic's top score is 0 (no rule
-   fired). Adds ~$0.0005 per turn when on.
+6. **No match**: when no rule fires, only the always-attached skills go out. There is no
+   AI classifier behind the rules.
 
 ## Tests
 

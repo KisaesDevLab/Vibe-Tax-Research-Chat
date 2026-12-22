@@ -117,6 +117,7 @@ A single research turn can use all three resource tiers:
 
 - Per-chat `pii_disclosure_acknowledged` set on first message
 - Per-firm setting `pii_strip_enabled` (regex SSN/EIN pre-filter, default off)
+  _(Built 2026-12: new installs start with it on.)_
 - Chat history retained on local Postgres only — never duplicated to logs or third-party tools
 - All admin actions written to `audit_log`
 - `web_fetch` bytes pass through Anthropic in v1; appliance-side in v1.5
@@ -144,8 +145,8 @@ settings
   -- "default_model_id"  → "claude-sonnet-4-6"
   -- "skills_repo_ref"   → { repo, pin_type, pin_value, last_synced_sha, last_synced_at }
   -- "web_resource_strategy" → { usc, cfr, irb, fr, dawson, govinfo, state_dor }
-  -- "compliance_banner_enabled" → true
-  -- "pii_strip_enabled" → false
+  -- "compliance_banner_enabled" → true   (removed 2026-12: nothing ever read it)
+  -- "pii_strip_enabled" → false          (new installs: true since 2026-12)
 
 models
   model_id (pk)  display_name  input_per_mtok  output_per_mtok
@@ -390,7 +391,7 @@ The plan has **37 phases**: 29 in v1 (8-week build) and 8 in v1.5 (post-launch +
 - [ ] Routing table in `packages/shared/skills-routing.ts` (state-code regex, predict keywords, form numbers, IRC/Treas. Reg. patterns, due-date triggers, penalty/interest words)
 - [ ] `cpa-pack-index` and `compliance-ssts-circular230` always attached
 - [ ] Hard cap of 8 attached skills
-- [ ] Optional Haiku 4.5 fallback classifier behind a setting (default off)
+- [ ] Optional Haiku 4.5 fallback classifier behind a setting (default off) _(Not built; its unused setting was removed 2026-12.)_
 - [ ] Routing also matches against `custom_skills.routing_keywords` when present (Phase 21)
 - [ ] Tests: unit tests for the routing table against the pack's `examples/` directory (must produce expected skill set per example)
       **Done when:** routing function returns the correct skill set for every example in the pack's `examples/` directory.
@@ -483,7 +484,7 @@ The plan has **37 phases**: 29 in v1 (8-week build) and 8 in v1.5 (post-launch +
 - [ ] Cross-reference `authorities[]` entries against `primary_source_consultations` rows for this message to compute the verification state
 - [ ] Highlight `[CITATION NEEDED — search: ...]` sentinels as warning chips
 - [ ] Persist parsed authorities in `messages.authorities` (jsonb)
-- [ ] Per-firm setting: "Hide unverified citations" — strict mode that suppresses anything Claude couldn't fetch
+- [ ] Per-firm setting: "Hide unverified citations" — strict mode that suppresses anything Claude couldn't fetch _(Dropped 2026-12: the citation would stay in the prose without its "unverified" mark.)_
       **Done when:** the mockup's Authorities panel renders correctly from real assistant output, with accurate verification chips.
 
 #### Phase 19 — Compliance disclosure rendering
@@ -782,7 +783,7 @@ The plan has **37 phases**: 29 in v1 (8-week build) and 8 in v1.5 (post-launch +
 | Web tools                 | On for Sonnet 4.6 / Opus 4.x; off for Haiku 4.5                                                                   | Verify citations on serious turns                           |
 | Per-turn fetch budget     | 8 fetches, 4 searches                                                                                             | Cost guardrail                                              |
 | Domain allowlist          | USLM, eCFR, federalregister.gov, dawson.ustaxcourt.gov, irs.gov, govinfo.gov, uscode.house.gov, top-10 state DORs | Locked; admin can extend                                    |
-| Hide unverified citations | Off (warning treatment instead)                                                                                   | Strict firms can flip on                                    |
+| Hide unverified citations | Off (warning treatment instead)                                                                                   | Dropped 2026-12, see above                                  |
 | Skills attached per turn  | up to 8, including `cpa-pack-index` and `compliance-ssts-circular230`                                             |                                                             |
 | Prompt caching            | On, breakpoint after system prompt                                                                                | ~90% saving on repeat turns                                 |
 | US-only inference         | Off                                                                                                               | Adds 1.1×; opt-in for compliance-sensitive firms            |

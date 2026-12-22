@@ -59,6 +59,10 @@ export const clientDocumentsIngestQueue = new Queue('client-documents-ingest', {
   defaultJobOptions,
 });
 
+// Deletes chats unused for longer than the `chat_retention_days` setting.
+// Does nothing while that is unset (the default).
+export const chatRetentionQueue = new Queue('chat-retention', { connection, defaultJobOptions });
+
 export const QUEUES = [
   skillsSyncQueue,
   chatTitleQueue,
@@ -74,4 +78,5 @@ export const QUEUES = [
   goldenRegressionQueue,
   archiveScanQueue,
   clientDocumentsIngestQueue,
+  chatRetentionQueue,
 ];

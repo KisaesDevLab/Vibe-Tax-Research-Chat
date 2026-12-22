@@ -17,6 +17,7 @@ import {
   type Chat,
 } from '@vibe/db/schema';
 import { requireAuth, requireWriter } from '../middleware/auth.js';
+import { chatMasker } from '../lib/pii/chat-mask.js';
 import { requirePlanning } from '../middleware/planning-flag.js';
 import { audit } from '../lib/audit.js';
 import { logger } from '../lib/logger.js';
@@ -49,9 +50,10 @@ async function draftTitleTags(
   texts: string[],
 ): Promise<{ title: string; tags: string[] }> {
   const fallback = { title: chat.title, tags: [] as string[] };
+  const mask = await chatMasker();
   const transcript = texts
     .slice(0, 6)
-    .map((t) => t.slice(0, 700))
+    .map((t) => mask(t).slice(0, 700))
     .join('\n\n');
   if (!transcript) return fallback;
   try {

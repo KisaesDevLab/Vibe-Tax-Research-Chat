@@ -10,6 +10,7 @@ import { useAppConfig } from '../lib/app-config';
 import { BulkArchiveDialog } from './BulkArchiveDialog';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { useAuth } from './AuthProvider';
+import { describeError } from '../lib/error-text';
 import type { ChatDTO } from '@vibe/shared';
 
 interface ChatSidebarProps {
@@ -29,6 +30,7 @@ export function ChatSidebar({ mobileOpen = false, onClose }: ChatSidebarProps = 
   // TP-11 — multi-select bulk archive (planning module only).
   const { config } = useAppConfig();
   const { user, logout } = useAuth();
+  const canWrite = user?.role !== 'viewer';
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [showBulkArchive, setShowBulkArchive] = useState(false);
@@ -111,14 +113,22 @@ export function ChatSidebar({ mobileOpen = false, onClose }: ChatSidebarProps = 
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
             </button>
-            <button
-              onClick={() => create.mutate()}
-              className="text-xs px-2 py-1 bg-ink text-paper rounded"
-            >
-              + New
-            </button>
+            {canWrite && (
+              <button
+                onClick={() => create.mutate()}
+                disabled={create.isPending}
+                className="text-xs px-2 py-1 bg-ink text-paper rounded disabled:opacity-50"
+              >
+                + New
+              </button>
+            )}
           </div>
         </div>
+        {create.error && (
+          <div role="alert" className="px-3 py-2 text-xs text-oxblood border-b border-ink/10">
+            {describeError(create.error, 'The chat could not be created.')}
+          </div>
+        )}
         <div className="overflow-y-auto flex-1">
           {(['Today', 'Yesterday', 'Earlier'] as const).map((g) => {
             const items = groups[g];
@@ -167,7 +177,7 @@ export function ChatSidebar({ mobileOpen = false, onClose }: ChatSidebarProps = 
             );
           })}
         </div>
-        {config.planning_enabled && (
+        {config.planning_enabled && canWrite && (
           <div className="px-3 py-2 border-t border-ink/10 flex items-center gap-2 text-xs">
             <button
               type="button"

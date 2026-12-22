@@ -14,6 +14,8 @@ const XLSX_MIME = new Set([
   'application/vnd.oasis.opendocument.spreadsheet',
 ]);
 const XLSX_EXTS = ['.xlsx', '.xls', '.xlsm', '.ods'];
+// By name as well as type: browsers send no usable type for some of these.
+const TEXT_EXTS = ['.txt', '.md', '.markdown', '.html', '.htm', '.json'];
 
 export async function parseAttachment(input: {
   buffer: Buffer;
@@ -22,7 +24,7 @@ export async function parseAttachment(input: {
 }): Promise<ParsedAttachment> {
   const mt = input.mime_type.toLowerCase();
   const fnLower = input.filename.toLowerCase();
-  if (mt === 'application/pdf') {
+  if (mt === 'application/pdf' || fnLower.endsWith('.pdf')) {
     const r = await pdfParse(input.buffer);
     if (r.text.trim().length < 32) {
       // Likely a scanned PDF — TODO Phase 23: hand off to Tesseract bridge.
@@ -50,7 +52,11 @@ export async function parseAttachment(input: {
     // table output as xlsx, so the wizard prompt sees uniform input.
     return { full_text: parseSpreadsheet(input.buffer, input.filename), ocr_applied: false };
   }
-  if (mt.startsWith('text/') || mt === 'application/json') {
+  if (
+    mt.startsWith('text/') ||
+    mt === 'application/json' ||
+    TEXT_EXTS.some((ext) => fnLower.endsWith(ext))
+  ) {
     return { full_text: input.buffer.toString('utf-8'), ocr_applied: false };
   }
   if (mt.startsWith('image/')) {

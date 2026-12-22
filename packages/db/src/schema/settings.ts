@@ -21,12 +21,11 @@ export const SETTING_KEYS = {
   DEFAULT_MODEL_ID: 'default_model_id',
   SKILLS_REPO_REF: 'skills_repo_ref',
   WEB_RESOURCE_STRATEGY: 'web_resource_strategy',
-  COMPLIANCE_BANNER_ENABLED: 'compliance_banner_enabled',
+  // Mask SSN / EIN / account numbers in chats (api lib/pii/chat-mask.ts).
   PII_STRIP_ENABLED: 'pii_strip_enabled',
-  HIDE_UNVERIFIED_CITATIONS: 'hide_unverified_citations',
+  // Delete chats unused for this many days (api lib/chats/delete.ts). No row
+  // or null = keep for ever.
   CHAT_RETENTION_DAYS: 'chat_retention_days',
-  SHOW_SKILLS_PANEL: 'show_skills_panel',
-  HAIKU_FALLBACK_ROUTING: 'haiku_fallback_routing',
   // Email + password-reset (added with the email-settings feature). The
   // SMTP password / Resend API key are stored as separate encrypted rows
   // so the same encrypt/fingerprint pattern as ANTHROPIC_API_KEY applies.

@@ -60,6 +60,9 @@ import {
 } from '../../lib/documents/retrieve.js';
 import { buildPlanChatPreamble } from '../../lib/planning/plan-chat-context.js';
 import { checkSpendCap } from '../../lib/spend-cap.js';
+import { chatMasker } from '../../lib/pii/chat-mask.js';
+import { buildAttachmentPreamble } from '../../lib/attachments-context.js';
+import { mayOverrideModel } from '../../lib/chats/model-override.js';
 import { buildResponsePdf } from '../../lib/export/response-pdf.js';
 import { buildResponseDocx } from '../../lib/export/response-docx.js';
 import { buildResponseXlsx } from '../../lib/export/response-xlsx.js';
@@ -110,12 +113,16 @@ messagesRouter.post('/stop', async (req, res) => {
     res.status(404).json({ error: 'not_found' });
     return;
   }
+  res.json({ stopped: await stopTurns(chatId) });
+});
+
+/** Stops a chat's running turns; resolves once each has saved its partial. */
+export async function stopTurns(chatId: string): Promise<number> {
   const turns = [...(activeTurns.get(chatId) ?? [])];
-  // Answer only once the partial is saved, so the page's refetch finds it.
   for (const turn of turns) turn.abort.abort();
   await Promise.all(turns.map((turn) => turn.finished));
-  res.json({ stopped: turns.length });
-});
+  return turns.length;
+}
 
 // Registered before any work starts: retrieval can take seconds, and a Stop
 // pressed during it has to prevent the paid request that follows. A dropped
@@ -172,6 +179,10 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
     (await getSetting<string>(SETTING_KEYS.DEFAULT_MODEL_ID)) ??
     'claude-sonnet-4-6';
   const modelId = parsed.data.model_id ?? defaultModelId;
+  if (modelId !== defaultModelId && !(await mayOverrideModel(req.auth!))) {
+    res.status(403).json({ error: 'model_override_not_allowed' });
+    return;
+  }
   const [model] = await db.select().from(models).where(eq(models.model_id, modelId)).limit(1);
   if (!model) {
     res.status(400).json({ error: 'unknown_model', model_id: modelId });
@@ -186,11 +197,17 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
     return;
   }
 
+  // Masked before anything is stored or sent, so the transcript, the title job,
+  // search, exports and backups all hold the masked text. History and files are
+  // masked again on the way out: they may predate the setting.
+  const mask = await chatMasker();
+  const content = mask(parsed.data.content);
+
   // 2. Resolve attached skills (heuristic routing)
   const allSkills = await db.select().from(skillsTable).where(eq(skillsTable.is_active, true));
   const allCustom = await db.select().from(custom_skills).where(eq(custom_skills.is_active, true));
   const route = selectSkills({
-    message: parsed.data.content,
+    message: content,
     available: allSkills.map((s) => ({
       local_slug: s.local_slug,
       routing_keywords: s.routing_keywords,
@@ -257,25 +274,23 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
         ),
       )
       .limit(1);
-    if (target) clarifyAnswer = parsed.data.clarify_answer;
+    if (target) {
+      const { question, ...link } = parsed.data.clarify_answer;
+      clarifyAnswer = { ...link, ...(question ? { question: mask(question) } : {}) };
+    }
   }
   const [userMsg] = await db
     .insert(messages)
     .values({
       chat_id: chatId,
       role: 'user',
-      content: parsed.data.content,
+      content,
       clarify_answer: clarifyAnswer,
     })
     .returning({ id: messages.id });
 
-  // 4b. Attachment context. Pull the chat's attachments and build a
-  // preamble that sits at the top of the system prompt. Prefer the
-  // Haiku-generated summary when ready (compact, costs few tokens);
-  // fall back to a per-document text excerpt while the summarize
-  // worker is still catching up. The preamble is bounded so a chat
-  // with many large documents can't blow past the model's input
-  // budget.
+  // 4b. Attachment context. lib/attachments-context decides how much of each
+  // file goes in; the attachments route reports the same decision to the page.
   const attachmentRows = await db
     .select({
       id: chat_attachments.id,
@@ -287,44 +302,7 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
     .from(chat_attachments)
     .where(eq(chat_attachments.chat_id, chatId))
     .orderBy(asc(chat_attachments.created_at));
-  const ATTACHMENT_PER_DOC_CHARS = 60_000;
-  const ATTACHMENT_TOTAL_CHARS = 180_000;
-  const attachmentPreamble = (() => {
-    if (attachmentRows.length === 0) return '';
-    const parts: string[] = [
-      'The user has attached the following document(s) to this chat. Treat them as primary context the user has shared with you. When the user references "the attached document", "the file", "the PDF", etc., it means the documents below. Quote them verbatim when accuracy matters; cite by filename.',
-      '',
-    ];
-    let total = 0;
-    for (const a of attachmentRows) {
-      const body = (a.summary && a.summary.trim().length > 0 ? a.summary : (a.full_text ?? ''))
-        .toString()
-        .trim();
-      if (!body) {
-        parts.push(`<document filename="${a.filename}" type="${a.mime_type}">`);
-        parts.push('[Empty or unparseable — likely a scanned image without OCR.]');
-        parts.push('</document>');
-        parts.push('');
-        continue;
-      }
-      const remainingBudget = Math.max(0, ATTACHMENT_TOTAL_CHARS - total);
-      if (remainingBudget < 200) {
-        parts.push(
-          `<document filename="${a.filename}">[Skipped — earlier documents filled the context budget.]</document>`,
-        );
-        parts.push('');
-        continue;
-      }
-      const cap = Math.min(ATTACHMENT_PER_DOC_CHARS, remainingBudget);
-      const slice = body.length > cap ? `${body.slice(0, cap)}\n\n[…truncated]` : body;
-      total += slice.length;
-      parts.push(`<document filename="${a.filename}" type="${a.mime_type}">`);
-      parts.push(slice);
-      parts.push('</document>');
-      parts.push('');
-    }
-    return parts.join('\n');
-  })();
+  const attachmentPreamble = buildAttachmentPreamble(attachmentRows, mask);
 
   // Phase 32 — firm reference library retrieval. Best-effort: if Voyage
   // is unreachable or the index is empty, the chat proceeds without
@@ -333,7 +311,7 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
   // want primary-authority-only.
   // Both retrievals mask the question themselves before it is embedded.
   const referenceExcerpts = chat.use_reference_library
-    ? await retrieveReferenceExcerpts(parsed.data.content)
+    ? await retrieveReferenceExcerpts(content)
     : [];
   const referenceBlock = formatExcerptsForPrompt(referenceExcerpts);
 
@@ -393,7 +371,7 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
           strategyContent,
           scenarioSelections: scenario?.selections ?? [],
         });
-        docExcerpts = await retrieveClientDocExcerpts(parsed.data.content, {
+        docExcerpts = await retrieveClientDocExcerpts(content, {
           clientId: plan.client_id,
         });
         docBlock = formatDocExcerptsForPrompt(docExcerpts);
@@ -592,17 +570,21 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
       attached_skill_count: attached_skill_ids.length,
       attached_doc_count: attachmentRows.length,
       attached_doc_chars: attachmentPreamble.length,
-      message_chars: parsed.data.content.length,
+      message_chars: content.length,
     },
     'stream start',
   );
 
   try {
+    const planningEnabled = await getSetting<boolean>(SETTING_KEYS.PLANNING_ENABLED);
     const stream = streamChat({
       chat_id: chatId,
-      user_message: parsed.data.content,
+      user_message: content,
       system_prompt: assembleSystemPrompt(
-        buildSystemPrompt({ question_mode: chat.question_mode }),
+        buildSystemPrompt({
+          question_mode: chat.question_mode,
+          planning_enabled: planningEnabled === true,
+        }),
         attachmentPreamble,
         referenceBlock,
         planPreamble,
@@ -617,7 +599,7 @@ async function runTurn(req: Request, res: Response, signal: AbortSignal): Promis
       signal,
       history: history
         .filter((h) => h.role === 'user' || h.role === 'assistant')
-        .map((h) => ({ role: h.role as 'user' | 'assistant', content: h.content })),
+        .map((h) => ({ role: h.role as 'user' | 'assistant', content: mask(h.content) })),
     });
 
     for await (const ev of stream) {
