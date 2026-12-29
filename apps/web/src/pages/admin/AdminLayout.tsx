@@ -5,6 +5,7 @@ import { Link, NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../../components/AuthProvider';
 import { FontSizeSelector } from '../../components/ChatSidebar';
 import { ChangePasswordDialog } from '../../components/ChangePasswordDialog';
+import { LicensedTo } from '../../components/LicensedTo';
 import { api } from '../../lib/api';
 
 interface BuildInfo {
@@ -117,6 +118,7 @@ export function AdminLayout() {
           {showChangePassword && (
             <ChangePasswordDialog onClose={() => setShowChangePassword(false)} />
           )}
+          <LicensedTo />
           {build && (
             <div
               className="text-ink/40"

@@ -52,4 +52,6 @@ export const SETTING_KEYS = {
   // path validates router reachability before persisting, and every
   // change is audited (this is a data-boundary decision, never silent).
   AI_MODE: 'ai_mode',
+  // The firm's optional license key: it only shows the firm's name (api license/).
+  LICENSE_KEY: 'license_key',
 } as const;

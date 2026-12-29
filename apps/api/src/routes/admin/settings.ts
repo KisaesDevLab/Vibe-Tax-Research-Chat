@@ -575,15 +575,17 @@ adminSettingsRouter.put('/plan-review-required', async (req, res) => {
 void (null as unknown as EmailProviderKind);
 
 // ── Generic getter for non-secret settings ───────────────────────────────
-const ENCRYPTED_KEYS_DENYLIST: ReadonlySet<string> = new Set([
+const DENYLIST: ReadonlySet<string> = new Set([
   SETTING_KEYS.ANTHROPIC_API_KEY,
   SETTING_KEYS.EMAIL_SMTP_PASSWORD,
   SETTING_KEYS.EMAIL_RESEND_API_KEY,
+  // Not encrypted, but the key text is never sent back (routes/license.ts).
+  SETTING_KEYS.LICENSE_KEY,
 ]);
 
 adminSettingsRouter.get('/:key', async (req, res) => {
-  // Refuse to surface encrypted settings via the generic getter.
-  if (ENCRYPTED_KEYS_DENYLIST.has(req.params.key)) {
+  // Refuse to surface secrets and the license key via the generic getter.
+  if (DENYLIST.has(req.params.key)) {
     res.status(403).json({ error: 'use_dedicated_endpoint' });
     return;
   }

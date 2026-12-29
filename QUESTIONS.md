@@ -541,3 +541,24 @@ vibellm/GLM-OCR, no BGE-M3, no skills pack yet):
 - **Milestone**: tag `planning-v1.1.0` after the four Done-When walks pass
   against a running stack with an Anthropic key (extraction + chat legs
   need live model calls).
+
+## "Licensed to <firm name>" (owner decision, 2026-12-28) — applied defaults
+
+A license key is optional in this version. A firm that has one from Kisaes may enter it so its name
+shows at the foot of the menu; no feature depends on it. Built in `apps/api/src/license`, **dormant**: this version
+trusts no signing key, so there is no License section, no name and no endpoint, and no key file is
+read. `apps/api/src/license/shipped.ts` is the one place to add the production signing key.
+
+- **Any valid firm key gives the name**, unless it is on the bundled list of canceled keys. What the
+  key was bought for is never looked at, and nothing in the app is limited, unlocked or asked for.
+- **Where the key comes from:** an admin pastes it or chooses the `.vibekey` file in Admin →
+  Settings, or someone mounts it read-only at `/run/vibe/license.vmf` (`VIBE_LICENSE_FILE` changes
+  the path). The newest valid key wins; saving an older one is refused.
+- **Who sees the name:** every signed-in user (viewers too), at the foot of the research and admin
+  menus. The Planning and Clients pages have no such menu and do not show it.
+- **Storage:** the `settings` row `license_key`, not encrypted: a key is no secret that opens
+  anything. It is still never returned, logged or audited; the audit row has the key ID.
+- **Rollback:** versions without this change return a saved key's text to admins through
+  `GET /api/admin/settings/license_key`. Remove the key before going back to one.
+- **The key is checked on this server only.** Nothing is sent anywhere.
+- When a version ships the signing key: add the License section to `docs/admin-guide.md`.

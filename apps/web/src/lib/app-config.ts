@@ -8,6 +8,8 @@ export interface AppConfig {
   planning_enabled: boolean;
   /** SSN / EIN / account-number patterns are masked in chats. */
   chat_masking_enabled: boolean;
+  /** This version can show "Licensed to" and has the License settings. */
+  license_enabled?: boolean;
 }
 
 const DEFAULT_CONFIG: AppConfig = { planning_enabled: false, chat_masking_enabled: false };

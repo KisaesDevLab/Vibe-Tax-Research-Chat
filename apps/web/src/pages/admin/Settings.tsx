@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
 import { WebBudgetSection } from './WebBudgetSection';
 import { ChatMaskingSection, ChatRetentionSection } from './ChatDataSections';
+import { LicenseSection } from './LicenseSection';
 
 interface KeyStatus {
   configured: boolean;
@@ -227,6 +228,7 @@ export function AdminSettingsPage() {
       <WebResourceStrategySection />
       <EmailSettingsSection />
       <AppBaseUrlSection />
+      <LicenseSection />
     </div>
   );
 }
