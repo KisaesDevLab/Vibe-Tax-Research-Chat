@@ -9,6 +9,7 @@ import { useActiveClient } from '../lib/active-client';
 import { useAppConfig } from '../lib/app-config';
 import { BulkArchiveDialog } from './BulkArchiveDialog';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
+import { LicensedTo } from './LicensedTo';
 import { useAuth } from './AuthProvider';
 import { describeError } from '../lib/error-text';
 import type { ChatDTO } from '@vibe/shared';
@@ -216,6 +217,7 @@ export function ChatSidebar({ mobileOpen = false, onClose }: ChatSidebarProps = 
               Sign out
             </button>
           </div>
+          <LicensedTo />
         </div>
       </aside>
       {showSearch && (

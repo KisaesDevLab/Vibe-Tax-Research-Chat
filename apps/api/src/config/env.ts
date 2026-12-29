@@ -121,6 +121,11 @@ const schema = z
     // spools never land on container tmpfs.
     BACKUP_TMP_DIR: z.string().default('./backups/tmp'),
 
+    // Optional license key file, mounted read-only (license/index.ts). It only
+    // shows the firm's name. Never written, and not read until a version
+    // trusts a signing key.
+    VIBE_LICENSE_FILE: z.string().default('/run/vibe/license.vmf'),
+
     // MIG-4 — Vibe AI Router dual-mode for BACKGROUND JOBS only (streaming chat
     // and strategy-watch stay direct until router backlog R1). "router" sends
     // every routable callClaude() job through the appliance's router; requires

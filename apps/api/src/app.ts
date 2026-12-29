@@ -46,8 +46,12 @@ import { mountBullBoard } from './routes/admin/bull-board.js';
 import { requireAuth, requireRole, requireWriter } from './middleware/auth.js';
 import { corsOptions } from './lib/cors.js';
 import { vibeAuthMiddleware } from './lib/vibeAuth.js';
+import { licensing } from './license/index.js';
+import { SHIPPED_LICENSING, type ShippedLicensing } from './license/shipped.js';
+import { licenseRouters } from './routes/license.js';
 
-export function createApp(): Express {
+// `shippedLicensing` is for tests only; the app always runs with what it ships.
+export function createApp(shippedLicensing: ShippedLicensing = SHIPPED_LICENSING): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -114,6 +118,14 @@ export function createApp(): Express {
   app.use('/api/auth', authRouter);
   app.use('/api/config', configRouter);
   app.use('/admin/queues', requireAuth, requireRole('admin'), mountBullBoard().getRouter());
+  // "Licensed to <firm name>": not there at all until a version trusts a signing key.
+  const license = licensing(shippedLicensing, logger);
+  if (license) {
+    const routers = licenseRouters(license);
+    app.locals.license = true; // tells the web app to ask for the name (GET /api/config)
+    app.use('/api/license', routers.user);
+    app.use('/api/admin/license', routers.admin);
+  }
   app.use('/api/admin/users', adminUsersRouter);
   app.use('/api/admin/settings', adminSettingsRouter);
   app.use('/api/admin/models', adminModelsRouter);
